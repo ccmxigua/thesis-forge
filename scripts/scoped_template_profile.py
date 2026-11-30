@@ -25,7 +25,7 @@ from docx.text.run import Run
 from lxml import etree
 
 from artifact_io import commit_files, paths_alias, sibling_temp
-from font_declarations import word_run_display_issue, script_selection_unresolved
+from font_declarations import set_explicit_faces, word_run_display_issue, script_selection_unresolved
 from format_spec_validation import validate_instance
 from semantic_contract import strict_json_loads, strict_json_read
 from toc_heading_fonts import _check_style_dependencies
@@ -105,6 +105,14 @@ def validate_profile(profile):
             raise ValueError('terminal action requires bibliography entry role')
         if 'display_prefix' in rule and rule['role'] not in ('thesis_subtitle_zh','thesis_subtitle_en'):
             raise ValueError('display prefix requires a subtitle role')
+        if rule['role'] == 'cover_date':
+            font = rule.get('font', {})
+            if ('chinese_year_zero' not in rule or not font.get('cjk') or 'latin' in font
+                    or any(key in rule for key in ('header', 'table', 'keyword', 'terminal',
+                                                   'spacer', 'display_prefix', 'boundary_edit_policy'))):
+                raise ValueError('cover date requires a source zero character and a Chinese date font')
+        elif 'chinese_year_zero' in rule:
+            raise ValueError('Chinese year zero requires an explicit cover date role')
         if 'boundary_edit_policy' in rule and (
                 sum(k in rule for k in ('display_prefix','terminal')) != 1 or any(
                     k in rule for k in ('header','table','spacer','keyword'))):
@@ -380,6 +388,38 @@ def _copy_contents(target, source):
         target.append(copy.deepcopy(c))
 
 
+def _cover_date_font(paragraph, rule):
+    original = text(paragraph._p)
+    zero = rule['chinese_year_zero']
+    digits = '一二三四五六七八九'
+    if (paragraph.text != original
+            or not re.fullmatch(rf'[{digits}{zero}]{{4}}年(?:[{digits}]|十[一二]?)月', original.strip())):
+        raise Unhandled('cover date must be a Chinese year and month with the source zero character')
+    nodes = [node for node in paragraph._p.iter(W+'r') if text(node)]
+    if any(node.getparent() is not paragraph._p
+           or any(child.tag not in {W+'rPr', W+'t'} for child in node) for node in nodes):
+        raise Unhandled('cover date font requires directly owned text runs')
+
+    font = rule['font']
+    face = font['cjk']
+    for node in nodes:
+        run = Run(node, paragraph)
+        _font(run, font)
+        rpr = node.get_or_add_rPr()
+        fonts = rpr.get_or_add_rFonts()
+        # All visible characters in this bound date require the same family.
+        # U+25CB can select hAnsi; explicit slots also override inherited themes.
+        set_explicit_faces(fonts, cjk=face, latin=face)
+        if '○' in text(node):
+            fonts.set(W+'hint', 'eastAsia')
+        if 'size_pt' in font:
+            complex_size = rpr.find(W+'szCs')
+            if complex_size is None:
+                complex_size = OxmlElement('w:szCs')
+                rpr.sz.addnext(complex_size)
+            complex_size.set(W+'val', rpr.sz.get(W+'val'))
+
+
 def _format_rule(doc, paragraph, rule, *, boundary_records=None):
     boundary = rule.get('boundary_edit_policy') == 'navigation_only'
     _guard(paragraph, disruptive=not boundary and ('display_prefix' in rule or 'terminal' in rule))
@@ -388,9 +428,12 @@ def _format_rule(doc, paragraph, rule, *, boundary_records=None):
     font = rule.get('font', {}); props = rule.get('paragraph', {})
     if any(n.tag == W+'numPr' for n in clone.iter()) and rule['role'] == 'appendix_body':
         raise Unhandled('numbered appendix list is not ordinary prose')
-    for node in clone.iter(W+'r'):
-        if text(node):
-            _font(Run(node, staged), font)
+    if rule['role'] == 'cover_date':
+        _cover_date_font(staged, rule)
+    else:
+        for node in clone.iter(W+'r'):
+            if text(node):
+                _font(Run(node, staged), font)
     _paragraph(staged, props, font, doc)
     if boundary:
         from word_boundary_edits import stage_boundary_edit

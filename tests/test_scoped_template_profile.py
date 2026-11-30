@@ -136,6 +136,98 @@ class ScopedProfileTests(unittest.TestCase):
         self.assertEqual(q.paragraphs[0].runs[0]._r.rPr.rFonts.get(W+'ascii'),'Courier New')
         self.assertEqual(q.paragraphs[1].runs[0]._r.rPr.rFonts.get(W+'eastAsia'),'FangSong')
 
+    def test_bound_chinese_cover_date_routes_original_circle_to_song(self):
+        doc = Document()
+        doc.styles['Normal'].font.name = 'Times New Roman'
+        doc.add_paragraph('Synthetic cover start')
+        date = doc.add_paragraph()
+        first = date.add_run('二○二六')
+        first.font.bold = False
+        properties = first._r.get_or_add_rPr()
+        fonts = properties.get_or_add_rFonts()
+        for slot, value in {
+            'eastAsia': '宋体', 'ascii': 'Times New Roman', 'hAnsi': 'Times New Roman',
+            'cs': 'Times New Roman', 'eastAsiaTheme': 'minorEastAsia',
+            'asciiTheme': 'minorAscii', 'hAnsiTheme': 'minorHAnsi', 'cstheme': 'minorBidi',
+        }.items():
+            fonts.set(W + slot, value)
+        language = OxmlElement('w:lang')
+        language.set(W + 'eastAsia', 'en-US')
+        properties.append(language)
+        date.add_run('年五月').italic = True
+        doc.add_paragraph('Synthetic cover end')
+        controls = [doc.add_paragraph(date.text), doc.add_paragraph('ID 20260001')]
+        reference = doc.add_paragraph()
+        field(reference, ' REF AppendixZero \\h ', '0')
+        controls.append(reference)
+        config = rule(date.text, 'cover_date', chinese_year_zero='○',
+                      font={'cjk': 'SimSun', 'size_pt': 14},
+                      paragraph={'alignment': 'center', 'line_spacing': {'type': 'single', 'value': 1}})
+        config['selector']['region'] = {
+            'after': digest('Synthetic cover start'), 'before': digest('Synthetic cover end'),
+        }
+        output, receipt = self.apply(doc, [config])
+        actual = output.paragraphs[1]
+        self.assertEqual(actual.text, date.text)
+        self.assertEqual([run.text for run in actual.runs], ['二○二六', '年五月'])
+        for run in actual.runs:
+            declared = run._r.rPr.rFonts
+            self.assertEqual([declared.get(W + key) for key in ('eastAsia', 'ascii', 'hAnsi', 'cs')],
+                             ['SimSun'] * 4)
+            self.assertTrue(all(declared.get(W + key) is None for key in
+                                ('eastAsiaTheme', 'asciiTheme', 'hAnsiTheme', 'cstheme')))
+            self.assertEqual(run.font.size.pt, 14)
+            self.assertEqual(run._r.rPr.find(W + 'szCs').get(W + 'val'), '28')
+        self.assertEqual(actual.runs[0]._r.rPr.rFonts.get(W + 'hint'), 'eastAsia')
+        self.assertEqual(actual.runs[0]._r.rPr.find(W + 'lang').get(W + 'eastAsia'), 'en-US')
+        self.assertFalse(actual.runs[0].bold)
+        self.assertTrue(actual.runs[1].italic)
+        self.assertEqual(int(actual.alignment), 1)
+        self.assertEqual(actual.paragraph_format.line_spacing, 1)
+        self.assertEqual([p._p.xml for p in output.paragraphs[3:]], [p._p.xml for p in controls])
+        self.assertEqual(receipt['rules'][0]['status'], 'applied')
+        repeated, receipt = self.apply(output, [config])
+        self.assertEqual(repeated.paragraphs[1]._p.xml, actual._p.xml)
+        self.assertEqual(receipt['rules'][0]['status'], 'already_satisfied')
+
+    def test_cover_date_refuses_other_zero_codepoints_without_replacing_text(self):
+        for original in ('〇', '0'):
+            with self.subTest(original=original):
+                doc = Document()
+                source = doc.add_paragraph(f'二{original}二六年五月')
+                config = rule(source.text, 'cover_date', chinese_year_zero='○',
+                              font={'cjk': 'SimSun', 'size_pt': 14})
+                output, receipt = self.apply(doc, [config])
+                self.assertEqual(output.paragraphs[0]._p.xml, source._p.xml)
+                self.assertEqual(receipt['rules'][0]['status'], 'unhandled_preserved')
+        doc = Document()
+        source = doc.add_paragraph('二〇二六年五月')
+        output, receipt = self.apply(doc, [rule(source.text, 'cover_date', chinese_year_zero='〇',
+                                              font={'cjk': 'SimSun', 'size_pt': 14})])
+        self.assertEqual(output.paragraphs[0].text, source.text)
+        self.assertEqual(receipt['rules'][0]['status'], 'applied')
+
+    def test_cover_date_preserves_linked_text(self):
+        doc = Document()
+        paragraph = doc.add_paragraph()
+        link = OxmlElement('w:hyperlink')
+        link.set(W + 'anchor', 'ExistingBookmark')
+        paragraph._p.append(link)
+        target = doc.add_paragraph('Bookmark target')
+        start = OxmlElement('w:bookmarkStart')
+        start.set(W + 'id', '1')
+        start.set(W + 'name', 'ExistingBookmark')
+        target._p.insert(0, start)
+        end = OxmlElement('w:bookmarkEnd')
+        end.set(W + 'id', '1')
+        target._p.append(end)
+        linked_text = paragraph.add_run('二○二六年五月')
+        link.append(linked_text._r)
+        output, receipt = self.apply(doc, [rule('二○二六年五月', 'cover_date', chinese_year_zero='○',
+                                               font={'cjk': 'SimSun', 'size_pt': 14})])
+        self.assertEqual(output.paragraphs[0]._p.xml, paragraph._p.xml)
+        self.assertEqual(receipt['rules'][0]['status'], 'unhandled_preserved')
+
     def test_caption_exact_line_spacing_is_local(self):
         d=Document();d.add_paragraph('Figure 2 Example');d.add_paragraph('Body mentions Figure 2')
         q,_=self.apply(d,[rule('Figure 2 Example','figure_caption',paragraph={'line_spacing':{'type':'exact','value':20}})])

@@ -48,6 +48,14 @@ including existing hardlinks and symlinks. Duplicate OPC names are rejected.
   unrequested properties remain. Latin writes only `ascii`/`hAnsi` and their
   competing themes, CJK only `eastAsia`/its theme; the CS slot is not replaced.
   Forced/uncertain script, hidden, revised or compatibility branches are retained.
+* `cover_date` binds a standalone Chinese year and month to an exact source
+  paragraph. Supply the reviewed `chinese_year_zero` (`○` U+25CB or `〇` U+3007)
+  and `font.cjk`; use `font.size_pt` when the source specifies a size. The
+  date keeps its literal text and uses the same family in all four font slots.
+  A run containing U+25CB also gets the East Asian font hint. A different zero,
+  ASCII digits or linked text leave the entire date rule unresolved. Review
+  the actual glyph and date layout in each editor's native export.
+  [Microsoft Word font-slot rules](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/aef3c9a6-5d6c-434b-90b7-85e761fd8e62)
 * Explicit subtitle roles can use a decorative `display_prefix`. No title,
   translation or scientific content is generated. Repeated prefixes are flagged.
 * `keyword` formats a literal leading label separately from its value, splitting

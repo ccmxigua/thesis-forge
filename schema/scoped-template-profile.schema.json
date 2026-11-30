@@ -66,6 +66,7 @@
             "enum": [
               "thesis_subtitle_zh",
               "thesis_subtitle_en",
+              "cover_date",
               "keywords_zh",
               "keywords_en",
               "header",
@@ -149,6 +150,10 @@
           },
           "font": {
             "$ref": "https://example.local/thesis-latex2docx/format-spec.schema.json#/$defs/fontSpec"
+          },
+          "chinese_year_zero": {
+            "description": "Zero character in the reviewed cover-date source, preserved in the output.",
+            "enum": ["○", "〇"]
           },
           "paragraph": {
             "$ref": "https://example.local/thesis-latex2docx/format-spec.schema.json#/$defs/paragraphSpec"

@@ -7609,9 +7609,9 @@ def main(argv: list[str]) -> int:
         # Layout changes invalidate cached TOC pages. Request native refresh;
         # never calculate page numbers from physical PDF offsets.
         from toc_style_contract import (bound_toc_style_rules, apply_toc_style_rules,
-                                        bound_complex_toc_scope, audit_toc_style_rules)
-        # Only an explicitly supplied official template grants level-style
-        # authority. Cached field formatting or a thesis comment is not enough.
+                                        bound_complex_toc_scope, audit_toc_style_rules,
+                                        bound_written_toc_color)
+        # Cached-format appearance alone supplies no level-style authority.
         toc_style_contract = bound_toc_style_rules(args.official_template)
         # Never resolve a written/template authority conflict implicitly, even
         # when one leaf happens to match. A level-merging policy would require
@@ -7626,10 +7626,15 @@ def main(argv: list[str]) -> int:
             toc_style_contract['findings'].append({
                 'code': 'toc_style_written_authority_present',
                 'reason': 'Explicit written TOC properties take priority; template level extension not applied.'})
-        toc_style_application = apply_toc_style_rules(
-            doc, toc_style_contract, scope_resolver=bound_complex_toc_scope,
-            set_font=set_font, set_paragraph=set_paragraph)
         toc_color = effective_roles.get("toc", {}).get("font", {}).get("color")
+        level_contract = (
+            bound_written_toc_color(doc, args.format_spec, toc_color) if toc_color else toc_style_contract
+        )
+        toc_style_application = apply_toc_style_rules(
+            doc, level_contract, scope_resolver=bound_complex_toc_scope,
+            set_font=set_font, set_paragraph=set_paragraph)
+        if toc_color and toc_style_contract["status"] != "not_required":
+            toc_style_application["template_level_contract"] = toc_style_contract
         level_colors = {
             item["style_id"]: item["properties"]["font"]["color"]
             for item in toc_style_application["changes"]

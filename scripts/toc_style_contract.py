@@ -24,6 +24,7 @@ from toc_refresh import request_toc_refresh
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 LEVEL = re.compile(r'([一二三四五六七八九1-9])级目录(?:项|条目)\s*[:：]')
 NUMBERS = {c:i for i,c in enumerate('一二三四五六七八九',1)}
+WRITTEN_TOC_COLOR_PROTOCOL = 'source_bound_written_toc_color_v1'
 
 
 def tokens(value):
@@ -156,6 +157,35 @@ def bound_toc_style_rules(template,expected_sha256=None):
     if path.read_bytes()!=data:raise ValueError('TOC template changed during read')
     if record['findings']:record['rules']={};record['status']='unhandled_preserved'
     elif record['rules']:record['status']='ready'
+    return record
+
+
+def bound_written_toc_color(doc, format_spec, color):
+    """Bind a resolved TOC text color to native levels named by the current field."""
+    from toc_materializer import toc_depth_from_instruction
+
+    source = Path(format_spec)
+    record = {
+        'protocol': WRITTEN_TOC_COLOR_PROTOCOL, 'status': 'unhandled_preserved',
+        'source_path': str(source.resolve()), 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
+        'rules': {}, 'contexts': [], 'findings': [], 'native_verified': False,
+    }
+    preflight = request_toc_refresh(doc, apply=False)
+    instructions = [item['instruction'] for item in preflight['refresh_requests'] if item['opcode'] == 'TOC']
+    supported = r'\s*TOC\s+(?:(?:\\o\s+"1-[1-9]"|\\[huz])\s*)+'
+    if preflight['status'] != 'native_update_required' or not instructions or any(
+            not re.fullmatch(supported, instruction, re.I)
+            or len(re.findall(r'\\o\b', instruction, re.I)) != 1
+            for instruction in instructions):
+        record['findings'].append({
+            'code': 'written_toc_color_levels_unresolved',
+            'reason': 'Durable TOC color requires a complete ordinary TOC field with explicit level depth.',
+        })
+        return record
+    depth = max(toc_depth_from_instruction(instruction) for instruction in instructions)
+    record.update(status='ready',
+                  contexts=[{'instruction': instruction} for instruction in instructions],
+                  rules={str(level): {'font': {'color': color}} for level in range(1, depth+1)})
     return record
 
 

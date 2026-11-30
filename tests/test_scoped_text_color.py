@@ -117,9 +117,12 @@ def synthetic_document(root, *, include_equation=False):
     return doc
 
 
-def run_formatter(root, *, color_rules, include_equation=False, auto_map=False):
+def run_formatter(root, *, color_rules, include_equation=False, auto_map=False,
+                  shared_toc_style=False):
     root.mkdir(parents=True, exist_ok=True)
     doc = synthetic_document(root, include_equation=include_equation)
+    if shared_toc_style:
+        doc.add_paragraph('OUTSIDE_TOC_KEEP_GREEN', style='TOC 1')
     mappings = {
         'body_text': 'Normal', 'heading_1': 'Heading 1', 'toc': 'TOC 1',
         'figure_caption': 'Caption', 'table_caption': 'Caption', 'table_text': 'Normal',
@@ -168,6 +171,11 @@ def test_authorized_text_is_black_and_other_content_is_preserved(tmp_path):
     assert _xml_run(after, 'DIRECT_RED').find(W + 'rPr/' + W + 'i') is not None
     assert _xml_run(after, 'BODY_LINK_BLUE').getparent().get(W + 'anchor') == 'SyntheticChapter'
     assert _xml_run(after, 'TOC_CACHE_BLUE').getparent().get(W + 'anchor') == 'SyntheticChapter'
+    styles = etree.fromstring(after['word/styles.xml'])
+    level = next(node for node in styles.findall(W + 'style') if node.get(W + 'styleId') == 'TOC1')
+    assert level.get(W + 'customStyle') == '0'
+    assert dict(level.find(W + 'rPr/' + W + 'color').attrib) == {W + 'val': '000000'}
+    assert str(Document(output).styles['Hyperlink'].font.color.rgb) == '0563C1'
     assert _xml_run(after, 'TRACKED_COLOR').find(W + 'rPr/' + W + 'color').get(W + 'val') == 'E36617'
     assert Document(output).styles['Heading 1'].font.color.rgb == RGBColor.from_string('A52233')
     assert _xml_run(after, 'UNCHANGED_COMMENT', 'comments').find(W + 'rPr/' + W + 'color').get(W + 'val') == '933355'
@@ -191,6 +199,18 @@ def test_missing_color_authority_preserves_original_colors(tmp_path):
     assert _xml_run(members, 'DIRECT_RED').find(W + 'rPr/' + W + 'color').get(W + 'val') == 'BC2438'
     assert _xml_run(members, 'THEME_TINT').find(W + 'rPr/' + W + 'color').get(W + 'themeTint') == '87'
     assert _xml_run(members, 'BODY_LINK_BLUE').find(W + 'rPr/' + W + 'rStyle').get(W + 'val') == 'Hyperlink'
+    assert str(Document(output).styles['TOC 1'].font.color.rgb) == '256031'
+
+
+def test_written_color_preserves_toc_style_with_non_toc_consumers(tmp_path):
+    import json
+
+    _, output, audits = run_formatter(tmp_path / 'shared', color_rules=True, shared_toc_style=True)
+    assert str(Document(output).styles['TOC 1'].font.color.rgb) == '256031'
+    assert _xml_run(_members(output), 'OUTSIDE_TOC_KEEP_GREEN').find(W + 'rPr/' + W + 'color') is None
+    report = json.loads((audits / 'toc-style-application.json').read_text())
+    assert report['status'] == 'unhandled_preserved'
+    assert 'shared use' in str(report['findings'])
 
 
 def test_editable_display_number_and_field_instruction_without_rewriting_math(tmp_path):

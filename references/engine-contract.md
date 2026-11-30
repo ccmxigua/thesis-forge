@@ -1622,8 +1622,11 @@ color, tint and shade attributes. Character style identifiers, links,
 bookmarks, field instructions and content are retained. Drawings, math
 objects, comment text and revision runs are excluded. A TOC color rule is
 applied to complete field-result paragraphs only. For source-bound TOC
-level declarations, the corresponding native TOC style also carries the
-font color for subsequent refresh.
+level declarations or an explicit written TOC color with an unambiguous
+native field depth, the corresponding native TOC styles carry the font color
+for subsequent rebuilds. Shared or ambiguous level styles are reported
+without rewriting their definitions. Global hyperlink styles retain their
+original colors.
 
 The serialized visible-instance audit reads literal color with Word's
 direct/character/paragraph precedence and leaves unresolved theme colors

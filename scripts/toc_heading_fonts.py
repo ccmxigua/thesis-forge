@@ -13,7 +13,7 @@ from lxml import etree
 from font_declarations import (font_comparison_key,style_slot,run_cjk_face,
                                word_run_display_issue,script_selection_unresolved)
 from template_role_policy import compact,_cached_title,_source_structure_issues
-from toc_style_contract import (_check_formatting_protection,_check_style_lock,
+from toc_style_contract import (WRITTEN_TOC_COLOR_PROTOCOL,_check_formatting_protection,_check_style_lock,
                                 _style_level,audit_toc_style_rules)
 from toc_refresh import request_toc_refresh
 
@@ -84,7 +84,10 @@ def compact_toc_heading_fonts(doc,plan,style_application):
     if style_application.get('status')!='style_definitions_applied':
         report['status']='unhandled_preserved'if style_application.get('status')=='unhandled_preserved'else'not_required'
         return report
-    contract=style_application['source_contract'];report['template_sha256']=contract['source_sha256']
+    contract=style_application['source_contract']
+    if contract.get('protocol') == WRITTEN_TOC_COLOR_PROTOCOL:
+        return report
+    report['template_sha256']=contract['source_sha256']
     pending=[]
     try:
         if hashlib.sha256(Path(contract['source_path']).read_bytes()).hexdigest()!=contract['source_sha256']:

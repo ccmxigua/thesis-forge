@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from artifact_io import atomic_write_text, paths_alias
+from dual_native_release import ReleaseInputs, receipt_dependencies, verify_release
 from process_runner import run_process
 from semantic_contract import strict_json_dumps, strict_json_read
 
@@ -280,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="current extracted requirement-clauses.json bound to the format spec")
     parser.add_argument("--visual-review-report", type=Path,
                         help="completed native image-based per-page visual review report")
+    parser.add_argument("--word-native-receipt", type=Path, help="trusted Word native observation receipt")
+    parser.add_argument("--wps-native-receipt", type=Path, help="trusted WPS native observation receipt")
     parser.add_argument("--reuse-existing-word-render", action="store_true",
                         help=("reuse the exact existing final DOCX/PDF/Word render report; "
                               "requires a completed --visual-review-report and never starts Word"))
@@ -324,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     format_spec = _path(args.format_spec)
     source_clauses = _path(args.source_clauses) if args.source_clauses else None
     visual_review_report = _path(args.visual_review_report) if args.visual_review_report else None
+    word_receipt = _path(args.word_native_receipt) if args.word_native_receipt else None
+    wps_receipt = _path(args.wps_native_receipt) if args.wps_native_receipt else None
     visual_review_dir = _path(args.visual_review_dir) if args.visual_review_dir else None
     official_template = _path(args.official_template)
     official_style_map = _path(args.official_style_map)
@@ -368,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         input_paths.append(source_clauses)
     if visual_review_report:
         input_paths.append(visual_review_report)
+    input_paths.extend(path for path in (word_receipt, wps_receipt) if path)
     if args.template_profile:
         input_paths.append(_path(args.template_profile))
     if args.thesis_profile:
@@ -376,6 +382,14 @@ def main(argv: list[str] | None = None) -> int:
         input_paths.append(toc_target_map)
     if paths_alias(output_paths + input_paths):
         parser.error("source DOCX, final DOCX, PDF, reports, and acceptance output must be distinct")
+    native_dependencies = receipt_dependencies(word_receipt, "word") | receipt_dependencies(wps_receipt, "wps")
+    written_outputs = [visual_audit, submission_audit, comparison, acceptance_out]
+    if comparison_markdown:
+        written_outputs.append(comparison_markdown)
+    if not args.reuse_existing_word_render:
+        written_outputs.extend([final, pdf, render_report])
+    if any(paths_alias((path, output)) for path in native_dependencies for output in written_outputs):
+        parser.error("post-render output aliases an input from a native evidence receipt")
     if source == final:
         parser.error("final DOCX must differ from source DOCX")
 
@@ -552,6 +566,10 @@ def main(argv: list[str] | None = None) -> int:
                 "--visual-review-report", str(visual_review_report),
                 "--source-clauses", str(source_clauses),
             ])
+        if word_receipt:
+            audit_cmd.extend(["--word-native-receipt", str(word_receipt)])
+        if wps_receipt:
+            audit_cmd.extend(["--wps-native-receipt", str(wps_receipt)])
         if args.template_profile:
             audit_cmd += ["--template-profile", str(_path(args.template_profile))]
         if args.thesis_profile:
@@ -583,6 +601,13 @@ def main(argv: list[str] | None = None) -> int:
     checks["post_render_artifact"] = final_artifact
     if not final_artifact.get("opc_package_valid"):
         blockers.append("post_render_docx_not_valid_opc")
+    dual_native = verify_release(final, ReleaseInputs(
+        word_receipt, wps_receipt, render_report, visual_review_report, format_spec, source_clauses,
+    ))
+    checks["dual_native_release"] = dual_native
+    if (dual_native["status"] != "passed"
+            or dual_native["final_docx_sha256"] != final_artifact.get("sha256")):
+        blockers.append("dual_native_visual_release_not_passed")
     pdf_artifact = file_record(pdf) if pdf.is_file() else {
         "path": str(pdf), "bytes": 0, "sha256": None,
     }
@@ -628,6 +653,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if audit.get("submission_ready") is not True:
             blockers.append("post_render_submission_not_ready")
+        if dual_native["status"] == "passed" and audit.get("dual_native_release") != dual_native:
+            blockers.append("post_render_submission_dual_native_evidence_mismatch")
         if _reported_path(audit.get("artifact")) != final:
             blockers.append("post_render_submission_artifact_path_mismatch")
         render_validation = audit.get("render_validation")
@@ -690,6 +717,8 @@ def main(argv: list[str] | None = None) -> int:
         "render_report": str(render_report),
         "visual_audit": str(visual_audit),
         "visual_page_review": str(visual_review_report) if visual_review_report else None,
+        "word_native_receipt": str(word_receipt) if word_receipt else None,
+        "wps_native_receipt": str(wps_receipt) if wps_receipt else None,
         "submission_audit": str(submission_audit),
         "format_comparison": str(comparison),
         "blockers": sorted(set(blockers)),
@@ -699,6 +728,7 @@ def main(argv: list[str] | None = None) -> int:
             "final_docx_requires_independent_word_render_and_post_audit": True,
             "reused_word_render_requires_exact_existing_hash_bound_word_receipt": True,
             "final_acceptance_requires_hash_bound_full_page_visual_review": True,
+            "same_final_docx_requires_independent_wps_and_word_visual_passes": True,
             "visual_model_review_cannot_authorize_submission_by_itself": True,
             "fail_closed": True,
         },

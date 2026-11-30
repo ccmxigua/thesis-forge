@@ -94,7 +94,8 @@ class TestContinuationGate(unittest.TestCase):
             # render, not synthetic evidence claimed as native.
             with patch.object(submission_audit, "_render_summary", return_value={"rendered_verified":True}):
                 untargeted = submission_audit.audit_docx(path, {}, visual_review_validation=accepted_generic_visual)
-                self.assertTrue(untargeted["submission_ready"])
+                self.assertFalse(untargeted["submission_ready"])
+                self.assertNotIn(HOLD, {x["code"] for x in untargeted["submission_blockers"]})
                 for raw in (None, {"table_continuation":{"verified":True}},
                             {"table_continuation":{"status":"host_evidence_bound_unverified"}}):
                     result = submission_audit.audit_docx(path, CONTINUATION_SPEC, raw,

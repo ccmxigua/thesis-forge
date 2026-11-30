@@ -351,12 +351,13 @@ class PostRenderAcceptanceTests(unittest.TestCase):
                     patch.object(visual_page_review, "verify_visual_review_report", return_value={
                         "valid": True, "status": "passed", "blockers": [],
                     }):
-                self.assertEqual(post_render.main(args), 0)
+                self.assertEqual(post_render.main(args), 2)
             called_commands = [call.args[0] for call in run_step.call_args_list]
             self.assertEqual(len(called_commands), 3)
             self.assertFalse(any("word_render_export.py" in " ".join(command) for command in called_commands))
             result = json.loads(acceptance.read_text(encoding="utf-8"))
-            self.assertTrue(result["submission_ready"])
+            self.assertFalse(result["submission_ready"])
+            self.assertIn("dual_native_visual_release_not_passed", result["blockers"])
             self.assertFalse(result["word_render_executed"])
             self.assertTrue(result["render_reused"])
 
@@ -449,8 +450,11 @@ class PostRenderAcceptanceTests(unittest.TestCase):
                 "format_comparison": str(comparison),
             })
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            historical_acceptance = acceptance.read_bytes()
             accepted = batch.case_acceptance(case_result, root=root)
             self.assertFalse(accepted["accepted"], accepted)
+            self.assertIn("dual_native_visual_release_not_passed", accepted["blockers"])
+            self.assertEqual(acceptance.read_bytes(), historical_acceptance)
             self.assertIn("post_word_render_visual_page_review_missing", accepted["blockers"])
             self.assertIn("independent_visual_page_review_not_passed", accepted["blockers"])
             self.assertNotEqual(_sha256(pre_render), final_digest)

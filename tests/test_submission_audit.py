@@ -266,7 +266,10 @@ class SubmissionAuditTest(unittest.TestCase):
                           {x["code"] for x in rendered["submission_blockers"]})
             rendered = audit_docx(path, SPEC, render_report(path, pdf),
                                   visual_review_validation=PASSING_VISUAL_REVIEW)
-            self.assertTrue(rendered["submission_ready"])
+            self.assertFalse(rendered["submission_ready"])
+            self.assertTrue(rendered["serialized_docx_valid"])
+            self.assertTrue(rendered["render_validation"]["rendered_verified"])
+            self.assertEqual(rendered["dual_native_release"]["status"], "hold")
 
     def test_pending_thesis_profile_blocks_submission_without_invalidating_serialization(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -397,7 +400,8 @@ class SubmissionAuditTest(unittest.TestCase):
             observations = {x["code"] for x in audit["render_validation"]["observations"]}
             self.assertIn("rendered_pdf_near_blank_page_candidates", observations)
             self.assertIn("rendered_pdf_duplicate_text_page_candidates", observations)
-            self.assertTrue(audit["submission_ready"], audit["render_validation"])
+            self.assertTrue(audit["render_validation"]["rendered_verified"])
+            self.assertFalse(audit["submission_ready"])
 
     def test_self_asserted_word_renderer_without_attestation_cannot_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:

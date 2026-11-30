@@ -19,6 +19,7 @@ from typing import Any
 
 from lxml import etree
 
+from dual_native_release import ReleaseInputs, receipt_dependencies, verify_release
 from format_spec_validation import load_and_validate
 from header_scope import compile_header_scope_rules
 from header_scope_audit import audit_scoped_headers
@@ -619,6 +620,7 @@ def _render_summary(render_report: dict[str, Any] | None, docx_path: Path,
     }
     expected_pdf_hash = rendered.get("sha256")
     actual_pdf_hash = _sha256(pdf_path) if pdf_path and pdf_path.is_file() else None
+    pdf["sha256"] = actual_pdf_hash
     if not expected_pdf_hash or expected_pdf_hash != actual_pdf_hash:
         failures.append({
             "code": "rendered_pdf_hash_mismatch",
@@ -696,12 +698,16 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                evaluation_units_by_requirement: dict[str, list[dict[str, Any]]] | None = None,
                property_receipt_audit: dict[str, Any] | None = None,
                obligation_binding: dict[str, Any] | None = None,
-               visual_review_validation: dict[str, Any] | None = None) -> dict[str, Any]:
+               visual_review_validation: dict[str, Any] | None = None,
+               dual_native_inputs: ReleaseInputs | None = None) -> dict[str, Any]:
     """Audit serialized evidence without relying on generator-side counters."""
     spec = spec or {}
     issues: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     submission_blockers: list[dict[str, Any]] = []
+    audited_sha256 = None
+    if dual_native_inputs and dual_native_inputs.word_receipt and dual_native_inputs.wps_receipt and docx_path.is_file():
+        audited_sha256 = _sha256(docx_path)
     continued_table = continuation_geometry_diagnostic(spec.get("tables", {}))
     if continued_table is not None:
         # Neither the legacy report flag nor an otherwise valid Word render,
@@ -1408,12 +1414,31 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
             "passed" if template_validation["official_template_structure_valid"] else "failed"
         )
     template_ok = template_validation["official_template_structure_valid"] is not False
+    dual_native = verify_release(docx_path, dual_native_inputs or ReleaseInputs(
+        None, None, None, None, None, None,
+    ))
+    if dual_native["status"] == "passed" and dual_native["final_docx_sha256"] != audited_sha256:
+        dual_native.update(status="hold", final_docx_sha256=None)
+        dual_native["blockers"].append("serialized_docx_changed_during_submission_audit")
+    if dual_native["status"] == "passed" and (
+        render["evidence"].get("rendered_pdf", {}).get("sha256")
+        != dual_native["editors"]["word"]["files"]["pdf"]["sha256"]
+    ):
+        dual_native.update(status="hold", final_docx_sha256=None)
+        dual_native["blockers"].append("word_render_differs_from_dual_native_evidence")
+    if dual_native["status"] != "passed":
+        submission_blockers.append(_issue(
+            "dual_native_visual_release_not_passed", "critical",
+            "Formal release requires independent WPS and Microsoft Word native visual passes for the same final DOCX.",
+            {"blockers": dual_native["blockers"]}, stage="dual_native_release",
+        ))
     submission_ready = (
         serialized_verified
         and render["rendered_verified"]
         and isinstance(visual_review_validation, dict)
         and visual_review_validation.get("valid") is True
         and visual_review_validation.get("status") == "passed"
+        and dual_native["status"] == "passed"
         and template_ok
         and not submission_blockers
     )
@@ -1428,6 +1453,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
         "obligation_assessment_gate": obligation_gate,
         "rendered_format_audit": rendered_format_audit,
         "visual_review_validation": visual_review_validation,
+        "dual_native_release": dual_native,
         "submission_ready": submission_ready,
         "status": "submission_ready" if submission_ready else "not_submission_ready",
         "issues": issues,
@@ -1446,6 +1472,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
             "generator_counters_are_not_accepted_as_serialized_evidence": True,
             "rendered_format_audit_is_not_word_render_attestation": True,
             "visual_page_review_is_additional_to_word_render_and_human_gates": True,
+            "same_final_docx_requires_independent_wps_and_word_visual_passes": True,
         },
     }
 
@@ -1457,6 +1484,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--render-report", type=Path)
     parser.add_argument("--visual-review-report", type=Path,
                         help="complete native image-based page review for the final rendered PDF")
+    parser.add_argument("--word-native-receipt", type=Path, help="trusted Word native observation receipt")
+    parser.add_argument("--wps-native-receipt", type=Path, help="trusted WPS native observation receipt")
     parser.add_argument("--source-clauses", type=Path,
                         help="source clauses used to validate visual requirement references")
     parser.add_argument("--rendered-format-audit", type=Path,
@@ -1494,7 +1523,10 @@ def main(argv: list[str] | None = None) -> int:
         resolved.append(args.thesis_profile.expanduser().resolve())
     if args.out:
         output = args.out.expanduser().resolve()
-        if paths_alias((*resolved, output)):
+        native_paths = [path for path in (args.word_native_receipt, args.wps_native_receipt) if path]
+        native_paths.extend(receipt_dependencies(args.word_native_receipt, "word"))
+        native_paths.extend(receipt_dependencies(args.wps_native_receipt, "wps"))
+        if paths_alias((*resolved, output)) or any(paths_alias((path, output)) for path in native_paths):
             parser.error("audit output must differ from all audit inputs")
     else:
         output = None
@@ -1536,6 +1568,10 @@ def main(argv: list[str] | None = None) -> int:
         source_docx=args.source_docx.resolve() if args.source_docx else None,
         rendered_format_audit=_json(args.rendered_format_audit) if args.rendered_format_audit else None,
         visual_review_validation=visual_validation,
+        dual_native_inputs=ReleaseInputs(
+            args.word_native_receipt, args.wps_native_receipt, args.render_report,
+            args.visual_review_report, args.format_spec, args.source_clauses,
+        ),
     )
     payload = strict_json_dumps(result, ensure_ascii=False, indent=2) + "\n"
     if output:

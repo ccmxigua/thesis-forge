@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.5",
+  "version": "1.0.4-rc.6",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -16,6 +16,7 @@
     "docs/continued-table-acceptance.md",
     "docs/corrective-review-hidden-classification.md",
     "docs/coverage-verdict-generation.md",
+    "docs/dual-native-release.md",
     "docs/empty-information-inventory.md",
     "docs/empty-inventory-verdict-correction.md",
     "docs/equation-geometry-safety.md",
@@ -129,6 +130,7 @@
     "scripts/docx_semantics.py",
     "scripts/draft_scorecard.py",
     "scripts/drawing_line_box.py",
+    "scripts/dual_native_release.py",
     "scripts/equation_compat.py",
     "scripts/equation_geometry.py",
     "scripts/equation_reflow.py",
@@ -290,6 +292,7 @@
     "tests/test_bound_figure_pagination.py",
     "tests/test_continued_table_acceptance.py",
     "tests/test_continued_table_legacy_gate.py",
+    "tests/test_dual_native_release.py",
     "tests/test_current_session_toc_routing.py",
     "tests/test_external_manual_layer.py",
     "tests/test_generated_cover_break_inheritance.py",
@@ -335,7 +338,10 @@
     "current_session": "scripts/current_session.py",
     "startup_readiness": "scripts/startup_readiness.py",
     "guarded_reference_leaf": "scripts/guarded_reference_leaf.py",
-    "reference_leaf_correction": "scripts/reference_leaf_correction.py"
+    "reference_leaf_correction": "scripts/reference_leaf_correction.py",
+    "native_release_evidence": "scripts/dual_native_release.py",
+    "post_render_acceptance": "scripts/post_render_acceptance.py",
+    "submission_audit": "scripts/submission_audit.py"
   },
   "validated_environment": {
     "python": "3.12",

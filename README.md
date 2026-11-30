@@ -756,16 +756,13 @@ the visual gate. Reports retain the attempted/completed distinction and an
 unreviewed-page ledger. The `--preflight-only` option only checks locally
 installed Codex CLI flags and never contacts a model.
 
-Full post-render acceptance requires this report in addition to the existing
-Word-render attestation, deterministic PDF checks, source/format audits, and
-other submission gates. Without a complete verified page report, submission
-readiness remains false. Visual-model output is low-trust review evidence; it
-cannot clear human obligations or authorize submission by itself. This flow
-does not replace inspection in Word or prove invisible DOCX properties.
+Full post-render acceptance requires verified per-page visual evidence and
+independent native observation receipts from WPS and Microsoft Word for the
+same final DOCX, along with Word's signed export, PDF checks, and source and
+format audits. Review the [native capture and signing steps](docs/dual-native-release.md).
 
-If the exact final DOCX, PDF, and signed Word render report already exist and
-have been reviewed in a separate v2 visual-review session, the acceptance
-coordinator can continue without rerunning Word:
+After both editors' native reviews pass, the acceptance coordinator can
+continue using the matching final DOCX, Word PDF and signed Word render report.
 
 ```sh
 python scripts/post_render_acceptance.py PRE_RENDER.docx FINAL_WORD.docx FINAL.pdf \
@@ -780,15 +777,16 @@ python scripts/post_render_acceptance.py PRE_RENDER.docx FINAL_WORD.docx FINAL.p
   --official-style-map official-style-map.json \
   --generated-style-map generated-style-map.json \
   --visual-review-report visual-review-human-manifest.json \
+  --word-native-receipt word-native-receipt.json \
+  --wps-native-receipt wps-native-receipt.json \
   --reuse-existing-word-render \
   --source-clauses requirement-clauses.json
 ```
 
 This mode requires an exact path/hash match and a Word-scoped render report;
 it does not render or update fields. The normal visual verifier, submission
-audit (including signed Word attestation), and format comparison still run.
-LibreOffice reports cannot satisfy this Word-only continuation. Without the
-reuse flag, the normal path starts a fresh Word render.
+audit (including both native receipts), and format comparison still run.
+The normal path starts a fresh Word render when the reuse flag is omitted.
 
 ## 许可证
 

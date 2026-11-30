@@ -14,6 +14,7 @@ from typing import Any
 from PIL import Image
 
 PROTOCOL = "native_visual_page_review_v2"
+WPS_RENDER_TYPE = "wps_desktop_pdf_capture"
 CHECKLIST_ITEMS = (
     "headers_footers_and_parity",
     "visible_folio_and_page_mapping",
@@ -227,6 +228,9 @@ def renderer_scope(render_report: dict[str, Any], pdf_sha256: str) -> dict[str, 
     version = renderer.get("version")
     if name == "Microsoft Word" and isinstance(version, str) and version.strip():
         scope = "word_delivery"
+    elif (name == "WPS Office" and isinstance(version, str) and version.strip()
+          and render_report.get("evidence_type") == WPS_RENDER_TYPE):
+        scope = "wps_delivery"
     elif isinstance(name, str) and name.lower().startswith("libreoffice") and isinstance(version, str) and version.strip():
         scope = "lo_preview"
     else:
@@ -505,6 +509,7 @@ def renderer_status_projection(scope: dict[str, Any], status: str) -> dict[str, 
     target = {
         "lo_preview": "lo_preview_visual_status",
         "word_delivery": "word_delivery_visual_status",
+        "wps_delivery": "wps_delivery_visual_status",
     }.get(scope.get("scope"))
     if target:
         values[target] = status

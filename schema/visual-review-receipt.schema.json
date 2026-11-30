@@ -14,7 +14,8 @@
       "required": ["lo_preview_visual_status", "word_delivery_visual_status"],
       "properties": {
         "lo_preview_visual_status": {"enum": ["not_run", "unknown", "blocked", "needs_human_review", "passed"]},
-        "word_delivery_visual_status": {"enum": ["not_run", "unknown", "blocked", "needs_human_review", "passed"]}
+        "word_delivery_visual_status": {"enum": ["not_run", "unknown", "blocked", "needs_human_review", "passed"]},
+        "wps_delivery_visual_status": {"enum": ["not_run", "unknown", "blocked", "needs_human_review", "passed"]}
       }
     },
     "final_docx": {"$ref": "#/$defs/file"},

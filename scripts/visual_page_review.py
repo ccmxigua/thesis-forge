@@ -48,7 +48,6 @@ CODE_FILES = tuple(path.resolve() for path in (
     ROOT / "scripts" / "semantic_contract.py",
     ROOT / "scripts" / "submission_audit.py",
     ROOT / "scripts" / "post_render_acceptance.py",
-    ROOT / "scripts" / "batch_rerun_ten_schools.py",
     ROOT / "scripts" / "format_spec_validation.py",
     ROOT / "scripts" / "visual_review_protocol.py",
     ROOT / "scripts" / "visual_page_review_human.py",
@@ -428,7 +427,7 @@ def validate_page_response(
 
 
 def _render_report_binding(docx: Path, pdf: Path, render_report: Path) -> dict[str, Any]:
-    report = _read_object(render_report, label="Word render report")
+    report = _read_object(render_report, label="renderer report")
     source = report.get("source_docx") if isinstance(report.get("source_docx"), dict) else {}
     rendered = report.get("rendered_pdf") if isinstance(report.get("rendered_pdf"), dict) else {}
     expected_docx = file_record(docx)
@@ -625,10 +624,7 @@ def prepare_review(
         "renderer_scope": binding["renderer_scope"],
         "review_method": "not_started",
         "visual_review_status": "prepared_not_reviewed",
-        "renderer_scoped_status": {
-            "lo_preview_visual_status": "not_run",
-            "word_delivery_visual_status": "not_run",
-        },
+        "renderer_scoped_status": renderer_status_projection(binding["renderer_scope"], "not_run"),
         "format_spec": inputs["format_spec"],
         "source_clauses": inputs["source_clauses"],
         "source_page_map": inputs["page_map"],
@@ -1288,8 +1284,8 @@ def verify_visual_review_report(
     report_path = report_path.expanduser().resolve()
     report_root = report_path.parent
     try:
-        if required_scope not in {"word_delivery", "lo_preview"}:
-            raise ValueError("required_scope must be word_delivery or lo_preview")
+        if required_scope not in {"word_delivery", "wps_delivery", "lo_preview"}:
+            raise ValueError("unsupported required renderer scope")
         report = _read_object(report_path, label="visual review report")
         is_human_session = report.get("review_method") == "human_browser_session"
         if report.get("protocol") != PROTOCOL:
@@ -1863,7 +1859,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify-only", action="store_true",
                         help="independently verify an existing v2 report without rendering or model calls")
     parser.add_argument("--report", type=Path, help="existing report path for --verify-only")
-    parser.add_argument("--required-renderer-scope", choices=["word_delivery", "lo_preview"], default="word_delivery")
+    parser.add_argument("--required-renderer-scope", choices=["word_delivery", "wps_delivery", "lo_preview"],
+                        default="word_delivery")
     parser.add_argument("--dpi", type=int, default=DEFAULT_DPI)
     parser.add_argument("--page-timeout", type=int, default=DEFAULT_PAGE_TIMEOUT)
     parser.add_argument("--codex-bin")

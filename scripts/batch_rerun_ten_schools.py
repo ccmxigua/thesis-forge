@@ -1486,6 +1486,20 @@ def case_acceptance(result: dict[str, Any], *, root: Path = ROOT,
         checks["independent_visual_page_review"] = visual_review
         if visual_review.get("valid") is not True:
             blockers.append("independent_visual_page_review_not_passed")
+        from dual_native_release import ReleaseInputs, verify_release
+        acceptance = post_acceptance or {}
+        native_release = verify_release(output_path, ReleaseInputs(
+            case_artifact("word_native_receipt", acceptance.get("word_native_receipt")),
+            case_artifact("wps_native_receipt", acceptance.get("wps_native_receipt")),
+            render_path, visual_review_path, format_spec_path, source_clauses_path,
+        ))
+        checks["independent_dual_native_release"] = native_release
+        acceptance_checks = acceptance.get("checks")
+        if (native_release["status"] != "passed"
+                or native_release["final_docx_sha256"] != (output_artifact or {}).get("sha256")):
+            blockers.append("dual_native_visual_release_not_passed")
+        elif not isinstance(acceptance_checks, dict) or acceptance_checks.get("dual_native_release") != native_release:
+            blockers.append("post_render_dual_native_evidence_mismatch")
         visual_path = case_artifact("post_render_visual_audit", post_manifest.get("visual_audit"))
         visual = None
         if visual_path and visual_path.is_file():
@@ -1534,6 +1548,8 @@ def case_acceptance(result: dict[str, Any], *, root: Path = ROOT,
         else:
             if _artifact_path(audit.get("artifact"), root=root) != output_path:
                 blockers.append("post_render_submission_artifact_path_mismatch")
+            if native_release["status"] == "passed" and audit.get("dual_native_release") != native_release:
+                blockers.append("post_render_submission_dual_native_evidence_mismatch")
             render_validation = audit.get("render_validation")
             if not isinstance(render_validation, dict) or render_validation.get("rendered_verified") is not True:
                 blockers.append("post_render_trusted_render_not_verified")
@@ -1815,7 +1831,6 @@ def run_case(base: Path, source: Path, case: dict[str, Any], *, prepare_host_rev
                 format_comparison=format_comparison,
                 format_comparison_markdown=format_comparison_markdown,
                 acceptance_out=acceptance_out,
-                visual_page_review=post_dir / "visual-page-review" / "visual-review-manifest.json",
                 thesis_profile=(work / "thesis-profile.json") if (work / "thesis-profile.json").is_file() else None,
                 case_id=case["id"],
                 run_id=case_run_id,
@@ -1858,7 +1873,10 @@ def run_case(base: Path, source: Path, case: dict[str, Any], *, prepare_host_rev
             format_comparison=format_comparison,
             format_comparison_markdown=format_comparison_markdown,
             acceptance_out=acceptance_out,
-            accepted=bool(acceptance_payload and acceptance_payload.get("status") == "accepted"),
+            visual_page_review=post_dir / "visual-page-review" / "visual-review-manifest.json",
+            accepted=bool(post_result.get("returncode") == 0
+                          and isinstance(acceptance_payload, dict)
+                          and acceptance_payload.get("status") == "accepted"),
             case_id=case["id"],
             run_id=(
                 acceptance_payload.get("run_id")

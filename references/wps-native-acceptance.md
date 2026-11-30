@@ -5,6 +5,9 @@ and document tools actually exposed by the current conversation. Check the
 user's upload/sharing authorization for the exact candidate and destination.
 Never infer access from a prior engineering thread or bypass a rejected route.
 
+Formal release uses the separate [WPS and Word visual gate](../docs/dual-native-release.md)
+with two independent complete reviews bound to the final DOCX bytes.
+
 1. Verify the exact input candidate bytes and current session binding. Preserve
    the source. Reserve `wps_acceptance` in the existing campaign using the run
    ID as candidate ID and a stable operation ID. Proceed only when the returned

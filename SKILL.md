@@ -116,6 +116,12 @@ upload or edit. Import real observations with `native_acceptance.py record`.
 `pass_scoped` never changes Word/provider/submission flags. A missing export
 is null, not the input hash. Native URL/version changes invalidate reuse.
 
+For formal release, complete the [dual native visual gate](docs/dual-native-release.md)
+through `post_render_acceptance.py`. Both WPS Writer and Microsoft Word must
+independently pass full-page review, actual font checks, and key-page layout
+checks on the same final DOCX SHA-256. A missing, unresolved, or mismatched
+receipt holds release. Bind both reviews again when the final DOCX bytes change.
+
 When source requirements cover continued tables, read
 `docs/continued-table-acceptance.md`. Preserve source-bound manual fragments
 and distinguish observed native pagination from automatic XML header flags.

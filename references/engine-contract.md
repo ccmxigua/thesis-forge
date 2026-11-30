@@ -1270,7 +1270,7 @@ technical or semantic blocker may still prevent DOCX generation. A response
 from another document, run, or chunk set must be rejected. Formal submission
 still requires audited host execution, official-template and Word acceptance.
 
-## Word/PDF release gate
+## WPS and Word release gate
 
 The DOCX produced by the deterministic application stage is a pre-render
 artifact, not yet a submission artifact. Microsoft Word may rewrite the DOCX
@@ -1282,6 +1282,7 @@ post-render stage automatically for every case that produced a DOCX:
 generated.docx
   -> scripts/word_render_export.py
   -> final-word.docx + final.pdf + word-render-report.json
+  -> independent Word and WPS native observations on final-word.docx
   -> scripts/submission_audit.py
   -> scripts/post_generation_format_audit.py
   -> post-render-acceptance.json
@@ -1293,19 +1294,22 @@ chain. It records separate `pre_render_docx_sha256` and
 `generated.docx`; never replace their hash with the post-Word hash without
 re-extracting and re-verifying the properties. A case is submission-ready only
 when the post-render acceptance, final submission audit, and final format
-comparison all pass. A generated DOCX alone, or a self-authored render flag,
-is not sufficient evidence.
+comparison all pass. Both native reviews must bind the same final DOCX
+SHA-256. The coordinator and the submission audit independently recheck the
+editor-specific receipts and both sets of visual evidence. See the
+[capture and release commands](../docs/dual-native-release.md).
 
 The final release gate requires a v2 visual receipt for every physical page of
-the exact final PDF. Each page is rendered at 300 DPI or higher and carries
+each editor's independently exported PDF. Each page is rendered at 300 DPI or higher and carries
 hash-bound full-page and region-crop evidence, a source-bound page/section map,
 and all required checklist observations. The verifier independently
 re-rasterizes the exact PDF and compares the full-page and crop hashes,
 coordinates, source map, and issue evidence. `scripts/pdf_visual_audit.py`
 remains a deterministic raster sanity check and does not count as semantic
 page-image review. A report is scoped to the exact renderer and PDF hash;
-LibreOffice preview and Word delivery states are recorded separately, and an
-LO result never satisfies Word delivery. This does not replace Word
+LibreOffice preview, WPS review, and Word delivery states have separate
+scopes. The gate also verifies the actual fonts and key-page findings from
+each native renderer. This does not replace Word
 attestation, format comparison, source obligation checks, or human-review
 items and cannot set submission readiness on its own.
 
@@ -1324,7 +1328,8 @@ unresolved items left blocked. `submission_ready` remains false.
 
 When a completed human report exists for an exact final DOCX/PDF pair, resume
 the post-render gates without rerendering by passing
-`--reuse-existing-word-render --visual-review-report REPORT` to
+`--reuse-existing-word-render --visual-review-report REPORT` and both native
+receipt paths to
 `scripts/post_render_acceptance.py`. This requires the matching signed Word
 render report and exact artifact paths/hashes; the normal visual verifier,
 submission audit, and format comparison still run. It never refreshes fields

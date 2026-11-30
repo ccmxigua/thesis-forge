@@ -20,6 +20,7 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from font_declarations import THEME_ATTRIBUTE, set_explicit_faces
+from word_text_color import set_editable_run_rgb
 
 from page_field_ops import FORMAT_TO_SWITCH, VARIANTS, parse_field_instruction, story_relationship_references
 
@@ -265,6 +266,8 @@ def _apply_page_font(run: Run, font: Mapping[str, Any]) -> None:
     if font.get("italic") is not None:
         run.font.italic = bool(font["italic"])
         run.font.cs_italic = bool(font["italic"])
+    if font.get("color") is not None:
+        set_editable_run_rgb(run._r, font["color"])
 
 
 def add_page_field(paragraph: Paragraph, format_switch: str, *, run_properties=None,

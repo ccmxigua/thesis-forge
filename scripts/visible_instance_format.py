@@ -13,9 +13,10 @@ from typing import Any
 
 from docx.oxml.ns import qn
 from lxml import etree
+from word_text_color import first_fixed_rgb
 
 METHOD = 'serialized_docx_visible_instances'
-FONT_KEYS = ('latin', 'cjk', 'size_pt', 'bold', 'italic')
+FONT_KEYS = ('latin', 'cjk', 'size_pt', 'bold', 'italic', 'color')
 PARAGRAPH_KEYS = (
     'alignment', 'first_line_indent_pt', 'first_line_indent_chars',
     'left_indent_pt', 'right_indent_pt', 'space_before_pt', 'space_after_pt',
@@ -206,6 +207,7 @@ class _Reader:
             # Script shaping and bidi font-slot selection need an application
             # renderer; do not certify western font properties for these runs.
             font = {key: None for key in FONT_KEYS}
+        font['color'] = first_fixed_rgb(layers)
         hidden = self._toggle(direct, style_layers, self.default_rpr, 'vanish')
         return font, {'latin': bool(latin_slots), 'cjk': any(_cjk(char) for char in text)}, hidden
 

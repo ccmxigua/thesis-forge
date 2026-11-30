@@ -1605,3 +1605,28 @@ signature and complete OOXML part-hash inventory recorded at the split. Updating
 only the report's output hash or audit hash cannot authorize changed body text,
 formatting, tables, media or section structure. A stale/missing content inventory
 blocks delivery even when the outer file hash matches.
+
+## Text color
+
+Use `font.color: "000000"` in the format spec for a reviewed requirement
+that actually specifies black text. The format spec accepts a six-digit,
+uppercase RGB value for a fixed text color. Cite the source and select its
+applicable roles. A colored rule line, chart palette, illustration or review
+annotation does not authorize a text-color rule. Leave color unspecified
+where the source allows a choice or the scope is unresolved. Explicit
+template comments for supported body and TOC levels may also declare black.
+
+The formatter sets fixed RGB on editable text and field instruction runs
+within the existing role bindings. It discards competing run-level theme
+color, tint and shade attributes. Character style identifiers, links,
+bookmarks, field instructions and content are retained. Drawings, math
+objects, comment text and revision runs are excluded. A TOC color rule is
+applied to complete field-result paragraphs only. For source-bound TOC
+level declarations, the corresponding native TOC style also carries the
+font color for subsequent refresh.
+
+The serialized visible-instance audit reads literal color with Word's
+direct/character/paragraph precedence and leaves unresolved theme colors
+unverified. Recheck the actual glyph colors, hyperlinks and TOC after the
+last native update on both WPS and Word. Bind the exports to the final DOCX
+hash using the existing dual native release gate.

@@ -33,6 +33,7 @@ from existing_requirement_contract import (
     project_authoritative_existing_payloads as _project_authoritative_existing_payloads,
 )
 from format_spec_validation import load_and_validate, validate_instance
+from word_text_color import BLACK_TEXT_DECLARATION
 from header_scope import compile_header_scope_rules
 from format_contract_guards import (
     normalize_verification_checker_ids, registered_input_catalog,
@@ -569,6 +570,12 @@ def _run_format(el: ET.Element) -> dict[str, Any]:
         out["bold"] = rpr.find("w:b", NS).get(Q("val"), "1") != "0"
     if rpr.find("w:i", NS) is not None:
         out["italic"] = rpr.find("w:i", NS).get(Q("val"), "1") != "0"
+    color = rpr.find("w:color", NS)
+    if color is not None:
+        out["color_declaration"] = {
+            key: color.get(Q(key)) for key in ("val", "themeColor", "themeTint", "themeShade")
+            if color.get(Q(key)) is not None
+        }
     return out
 
 
@@ -1194,6 +1201,12 @@ def parse_properties(text: str) -> dict[str, Any]:
             and not re.search(r"(?:必须|应当|一律|统一|不得)", text):
         return {}
     out: dict[str, Any] = {}
+    # Match affirmative text-color clauses only. A black border, optional
+    # choice, or exception cannot grant permission to replace text colors.
+    if (not re.search(r"不要求|无需|无须|不限|例外|除外|不必|可选|可用|不作要求", text)
+            and any(re.search(BLACK_TEXT_DECLARATION + r"\s*$", fragment)
+                    for fragment in re.split(r"[，,；;。]", text))):
+        _set_nested(out, ("font", "color"), "000000")
     # Fonts: explicit script qualifiers win; otherwise Chinese named fonts are CJK.
     for zh, canonical in FONT_NAMES.items():
         negated_font = re.search(
@@ -2392,6 +2405,7 @@ def build_llm_request(questions: list[dict[str, Any]], clauses: list[dict[str, A
                 "For the explicit clause '论文中出现英文时需要使用Times New Roman字体', bind applicability.conditions to fact source_inventory.english_text with operator present and value null. This is a registered source fact, not free-form prose; do not invent another fact name or treat a missing source fact as false.",
                 "Use input_prerequisites for required metadata, source content, template resources, or runtime services. Keys must use the registered namespace for their kind: metadata uses registered thesis_profile paths such as thesis_profile.cover_metadata or thesis_profile.cover_metadata.title_zh, or exact thesis_profile when the whole supplied profile is needed; source_content uses source_inventory., template_resource uses template_profile., and runtime uses registered runtime paths such as runtime.anchor_inventory or runtime.anchor_inventory.selected, never runtime_context.*. Whole-profile presence is not completeness, trusted approval, or confirmation of nested fields: declare specific required fields separately. thesis_profile and thesis_profile.cover_metadata are distinct scopes, not aliases; do not substitute one for another on retry. Do not fabricate missing inputs.",
                 "Use verification to declare the minimum evidence mode: static_docx, word_render, pdf_render, manual, or external.",
+                "Emit font.color as six uppercase RGB digits (black is 000000) only when the cited source specifies fixed text color for that role. A color rule for a border, illustration, chart, annotation or optional text color does not authorize a font.color rule. Verify actual text color after native Word and WPS export.",
                 "Choose each input_prerequisites key from requirement_contract.input_catalog for its exact kind. A prefix is not enough: do not invent thesis_content, abstract_zh, or another alias. Catalog membership is not presence, completeness or approval. Preserve the source-required scope; if no registered selector expresses it, keep the obligation pending instead of guessing an equivalent input or fabricating a prerequisite.",
                 "Resolve each clause through its evidence_ids and the matching evidence_context entry; the evidence map is authoritative for source text, runs, styles, location, and neighboring context.",
                 "Use verify_existing only when an existing_requirement_id is being reused and the emitted role, properties, evidence_ids, and source text are an exact evidence-backed match. If the evidence occurrence differs, emit a new requirement or use a non-executable classification; do not force an existing_requirement_id.",

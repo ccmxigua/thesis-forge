@@ -15,6 +15,7 @@ from docx.oxml.ns import qn
 from lxml import etree
 
 from requirements_engine import FONT_NAMES, parse_properties
+from word_text_color import BLACK_TEXT_DECLARATION
 
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 MC = '{http://schemas.openxmlformats.org/markup-compatibility/2006}'
@@ -33,6 +34,7 @@ def parse_body_declaration(value):
         r'段前(?:和|、)段后\s*\d+(?:\.\d+)?\s*行',
         r'段[前后]\s*\d+(?:\.\d+)?\s*行',
         r'固定(?:值)?\s*\d+(?:\.\d+)?\s*磅',
+        BLACK_TEXT_DECLARATION,
     )
     tokens = [s.strip() for s in re.split(r'[，,；;。]', value.strip().rstrip('.')) if s.strip()]
     if not tokens:
@@ -54,6 +56,8 @@ def parse_body_declaration(value):
             props = {'font':{'cjk' if kind == 0 else 'latin':aliases[family]}}
         elif kind == 3:
             props = {'paragraph': {'outline_level': 10}}
+        elif kind == 9:
+            props = {'font': {'color': '000000'}}
         else:
             parsed = parse_properties('正文：'+token)
             category, keys = (

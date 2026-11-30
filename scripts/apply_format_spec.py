@@ -37,6 +37,7 @@ from document_text_font import apply_document_font, audit_document_font, documen
 from drawing_line_box import effective_line_spacing, inline_drawing_geometry, line_box_assessment
 from source_role_binding import build_source_role_bindings
 from visible_instance_format import collect_visible_instance_format
+from word_text_color import first_fixed_rgb, set_editable_run_rgb, set_fixed_rgb
 from docx_semantics import (
     all_body_paragraphs,
     all_story_paragraphs,
@@ -1524,6 +1525,9 @@ def style_snapshot(style, doc: Document | None = None) -> dict[str, Any]:
         fonts = rpr.rFonts if rpr is not None else None
         return fonts.get(qn("w:eastAsia")) if fonts is not None else None
     size = inherited_style_value(style, lambda item: item.font.size)
+    color_source = inherited_style_value(style, lambda item: item.element.rPr
+        if item.element.rPr is not None and item.element.rPr.find(qn("w:color")) is not None else None)
+    color = first_fixed_rgb([color_source])
     alignment = inherited_style_value(style, lambda item: item.paragraph_format.alignment)
     spacing_rule = inherited_style_value(style, lambda item: item.paragraph_format.line_spacing_rule)
     spacing = inherited_style_value(style, lambda item: item.paragraph_format.line_spacing)
@@ -1552,7 +1556,8 @@ def style_snapshot(style, doc: Document | None = None) -> dict[str, Any]:
                  "cjk": inherited_style_value(style, cjk),
                  "size_pt": round(size.pt, 3) if size else None,
                  "bold": inherited_style_value(style, lambda item: item.font.bold),
-                 "italic": inherited_style_value(style, lambda item: item.font.italic)},
+                 "italic": inherited_style_value(style, lambda item: item.font.italic),
+                 **({"color": color} if color is not None else {})},
         "paragraph": {"alignment": reverse_align.get(alignment),
                       "first_line_indent_pt": points(inherited_style_value(style, lambda item: item.paragraph_format.first_line_indent)),
                       "left_indent_pt": points(inherited_style_value(style, lambda item: item.paragraph_format.left_indent)),
@@ -1620,6 +1625,16 @@ def _property_only_role_spec(role_spec: dict[str, Any]) -> bool:
     return bool(role_spec) and set(role_spec) <= {"font", "paragraph"}
 
 
+def _color_only_role_spec(role_spec: dict[str, Any]) -> bool:
+    return set(role_spec) == {"font"} and set(role_spec["font"]) == {"color"}
+
+
+def _without_run_color(role_spec: dict[str, Any]) -> dict[str, Any]:
+    if "color" not in role_spec.get("font", {}):
+        return role_spec
+    return {**role_spec, "font": {key: value for key, value in role_spec["font"].items() if key != "color"}}
+
+
 def _header_execution_projection(spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
     """Withhold a header source unit whose content duty is still unresolved.
 
@@ -1683,10 +1698,14 @@ def set_font(style, spec: dict[str, Any]) -> None:
     if spec.get("size_pt") is not None: font.size = Pt(float(spec["size_pt"]))
     if spec.get("bold") is not None: font.bold = bool(spec["bold"])
     if spec.get("italic") is not None: font.italic = bool(spec["italic"])
-    rpr = style.element.get_or_add_rPr(); fonts = rpr.get_or_add_rFonts()
-    if spec.get("cjk"): fonts.set(qn("w:eastAsia"), spec["cjk"])
-    if spec.get("latin"):
-        for key in ("ascii", "hAnsi", "cs"): fonts.set(qn("w:" + key), spec["latin"])
+    rpr = style.element.get_or_add_rPr()
+    if spec.get("color") is not None:
+        set_fixed_rgb(rpr, spec["color"])
+    if spec.get("cjk") or spec.get("latin"):
+        fonts = rpr.get_or_add_rFonts()
+        if spec.get("cjk"): fonts.set(qn("w:eastAsia"), spec["cjk"])
+        if spec.get("latin"):
+            for key in ("ascii", "hAnsi", "cs"): fonts.set(qn("w:" + key), spec["latin"])
 
 
 def set_paragraph(style, spec: dict[str, Any]) -> None:
@@ -1899,6 +1918,7 @@ def _apply_editable_run_font(run, font_spec: dict[str, Any]) -> None:
     if font_spec.get("size_pt") is not None: run.font.size = Pt(float(font_spec["size_pt"]))
     if font_spec.get("bold") is not None: run.font.bold = bool(font_spec["bold"])
     if font_spec.get("italic") is not None: run.font.italic = bool(font_spec["italic"])
+    if font_spec.get("color") is not None: set_editable_run_rgb(run._r, font_spec["color"])
     if font_spec.get("cjk") or font_spec.get("latin"):
         fonts = run._element.get_or_add_rPr().get_or_add_rFonts()
         if font_spec.get("cjk"): fonts.set(qn("w:eastAsia"), font_spec["cjk"])
@@ -2307,7 +2327,7 @@ def apply_headers_footers(doc: Document, roles: dict[str, Any], page: dict[str, 
     # replace their styles. Explicit content/scoped operations retain their
     # separate existing routing below.
     for role, role_spec in (("header", header_spec), ("footer", footer_spec)):
-        if (preserve_source_styles and _property_only_role_spec(role_spec)
+        if ((preserve_source_styles or _color_only_role_spec(role_spec)) and _property_only_role_spec(role_spec)
                 and not (role == "header" and header_scope_plan and header_scope_plan.get("scoped"))):
             for paragraph in _existing_active_story_paragraphs(doc, role):
                 paragraph_spec = role_spec
@@ -3453,7 +3473,7 @@ def _serialized_paragraph_instance_snapshot(
     if not relevant_runs:
         return None, "target_literal_has_no_serialized_text_runs"
     base_font = result.get("font", {})
-    values_by_key: dict[str, list[Any]] = {key: [] for key in ("latin", "cjk", "size_pt", "bold", "italic")}
+    values_by_key: dict[str, list[Any]] = {key: [] for key in ("latin", "cjk", "size_pt", "bold", "italic", "color")}
     for run in relevant_runs:
         rpr = run._element.rPr
         rfonts = rpr.rFonts if rpr is not None else None
@@ -3463,9 +3483,11 @@ def _serialized_paragraph_instance_snapshot(
             "size_pt": round(float(run.font.size.pt), 3) if run.font.size is not None else None,
             "bold": run.font.bold,
             "italic": run.font.italic,
+            "color": first_fixed_rgb([rpr]),
         }
         for key, value in direct.items():
-            values_by_key[key].append(base_font.get(key) if value is None else value)
+            direct_color = key == "color" and rpr is not None and rpr.find(qn("w:color")) is not None
+            values_by_key[key].append(base_font.get(key) if value is None and not direct_color else value)
     for key, values in values_by_key.items():
         unique = list(dict.fromkeys(values))
         result["font"][key] = unique[0] if len(unique) == 1 else {"values": unique}
@@ -6970,6 +6992,14 @@ def main(argv: list[str]) -> int:
     source_mappings = explicit_raw.get("mappings", explicit_raw)
     explicit = {role: value.get("style_name") if isinstance(value, dict) else value
                 for role, value in source_mappings.items()}
+    # The style analyzer ranks target styles using samples. A winning style
+    # may be shared by different source roles, such as chapter and reference
+    # headings. Only caller-declared mappings add source role authority.
+    source_explicit = {
+        role: name for role, name in explicit.items()
+        if not (isinstance(source_mappings[role], dict)
+                and source_mappings[role].get("resolved_by") == "rule")
+    }
     # The execution spec is already filtered by source/capability scope.
     # A template's complete style snapshot must not fill missing properties
     # (or empty unsupported roles) with new execution authority.
@@ -7071,7 +7101,7 @@ def main(argv: list[str]) -> int:
     # TOC compatibility must use early ownership; the separate 1.0.3
     # execution snapshot below is taken after section/cover preparation.
     from toc_heading_fonts import bound_heading_plan, compact_toc_heading_fonts, audit_toc_heading_fonts
-    toc_source_bindings = build_source_role_bindings(doc, explicit_mappings=explicit)
+    toc_source_bindings = build_source_role_bindings(doc, explicit_mappings=source_explicit)
     toc_heading_plan = bound_heading_plan(doc, toc_source_bindings)
     original_style_ids = {style.style_id for style in doc.styles}
     preserved_source_style_roles: set[str] = set()
@@ -7112,7 +7142,7 @@ def main(argv: list[str]) -> int:
     except ValueError as exc:
         raise SystemExit(f"page-number application blocked: {exc}") from exc
     section_indices = _paragraph_section_indices(doc)
-    source_role_bindings = build_source_role_bindings(doc, explicit_mappings=explicit)
+    source_role_bindings = build_source_role_bindings(doc, explicit_mappings=source_explicit)
     intended_role_paragraphs = {role: [p for p in all_body_paragraphs(doc)
         if source_role_bindings.bound(role, p)] for role in effective_roles}
     direct_story_property_roles = {
@@ -7170,7 +7200,10 @@ def main(argv: list[str]) -> int:
         # Direct, active-instance execution below must not mutate that shared
         # style and thereby grant authority over an inactive source story.
         if role not in direct_story_property_roles:
-            if role_spec.get("font"): set_font(style, role_spec["font"])
+            # Color is applied to authorized instances, since a style also
+            # affects revisions and other content inheriting that definition.
+            style_font = _without_run_color(role_spec).get("font")
+            if style_font: set_font(style, style_font)
             if role_spec.get("paragraph"): set_paragraph(style, role_spec["paragraph"])
         mappings[role] = {"style_name": name, "source_style_name": source_name, "created": was_created,
                           "structural_fallback": structural_fallback,
@@ -7225,6 +7258,10 @@ def main(argv: list[str]) -> int:
             if (role in {"body_text", "table_text", "figure_caption", "table_caption"}
                     and protected_auxiliary_reasons.intersection(source_role_bindings.reason(paragraph))):
                 continue
+            if role_spec.get("font", {}).get("color") and role in {"figure_caption", "table_caption"}:
+                other_caption = "table_caption" if role == "figure_caption" else "figure_caption"
+                if matches_structural_detector(paragraph, other_caption):
+                    continue
             if role == "body_text" and not source_role_bindings.body_allowed(paragraph):
                 continue
             if role == "table_text" and not source_role_bindings.table_allowed(paragraph):
@@ -7302,16 +7339,21 @@ def main(argv: list[str]) -> int:
                     and mapped_style.base_style.style_id == paragraph.style.style_id
                 )
                 preserve_source_style = (
+                    _color_only_role_spec(role_spec) or (
                     args.output_policy == "review_draft"
                     and (_property_only_role_spec(role_spec)
                          or (role.startswith("heading_") and not _style_inherits(paragraph.style, mapping["source_style_name"])))
                     and not source_based_style
+                    )
                 )
                 if preserve_source_style:
                     preserved_source_style_roles.add(role)
                 if not preserve_source_style and mapping["style_name"] != paragraph.style.name:
                     paragraph.style = mapping["style_name"]
-                apply_direct_format(paragraph, role_spec, role=role); count += 1
+                # TOC color is applied separately to complete field-result
+                # paragraphs only; a TOC instruction can share a paragraph.
+                direct_spec = _without_run_color(role_spec) if role == "toc" else role_spec
+                apply_direct_format(paragraph, direct_spec, role=role); count += 1
                 node = nodes_by_element.get(paragraph._p)
                 execution_receipts.append({
                     "operation": "apply_role_format", "role": role,
@@ -7362,7 +7404,9 @@ def main(argv: list[str]) -> int:
         story_roles = dict(effective_roles)
         if not (args.output_policy == "review_draft"
                 and _property_only_role_spec(story_roles.get("footer", {}))):
-            story_roles.pop("footer", None)
+            footer_color = story_roles.pop("footer", {}).get("font", {}).get("color")
+            if footer_color is not None:
+                story_roles["footer"] = {"font": {"color": footer_color}}
         header_footer_changed = apply_headers_footers(
             doc, story_roles, {}, mappings, {}, header_scope_plan=header_scope_plan,
             preserve_source_styles=args.output_policy == "review_draft",
@@ -7553,7 +7597,6 @@ def main(argv: list[str]) -> int:
                 intended_role_paragraphs[role] = [p for p in inventory
                     if str(p.part.partname).startswith("/word/" + role)
                     and p._p.xpath(".//w:t[normalize-space()]|.//w:fldSimple|.//w:instrText") ]
-        role_instance_targets = _capture_role_instance_targets(doc, intended_role_paragraphs)
         # Bind all local required-role duties before report insertion. A stale
         # aggregate projection or diagnostic prose cannot supply/erase a witness.
         structural_roles = set(spec.get("document_structure", {}).get("required_roles", []))
@@ -7586,6 +7629,25 @@ def main(argv: list[str]) -> int:
         toc_style_application = apply_toc_style_rules(
             doc, toc_style_contract, scope_resolver=bound_complex_toc_scope,
             set_font=set_font, set_paragraph=set_paragraph)
+        toc_color = effective_roles.get("toc", {}).get("font", {}).get("color")
+        level_colors = {
+            item["style_id"]: item["properties"]["font"]["color"]
+            for item in toc_style_application["changes"]
+            if "color" in item["properties"].get("font", {})
+        }
+        if toc_color or level_colors:
+            eligible, unresolved = bound_complex_toc_scope(doc, {"TOC"})
+            if not unresolved:
+                for paragraph in all_body_paragraphs(doc):
+                    if paragraph._p not in eligible:
+                        continue
+                    color = toc_color or level_colors.get(paragraph.style.style_id)
+                    if color:
+                        for run in _paragraph_runs_including_nested(paragraph):
+                            set_editable_run_rgb(run._r, color)
+                        if toc_color:
+                            intended_role_paragraphs.setdefault("toc", []).append(paragraph)
+        role_instance_targets = _capture_role_instance_targets(doc, intended_role_paragraphs)
         toc_heading_fonts = compact_toc_heading_fonts(doc, toc_heading_plan, toc_style_application)
         from toc_refresh import request_toc_refresh
         toc_refresh_request = request_toc_refresh(
@@ -7708,7 +7770,8 @@ def main(argv: list[str]) -> int:
             # serialized active paragraph/run evidence can verify them.
             continue
         style = check.styles[mapping["style_name"]]
-        actual = style_snapshot(style, check); expected = normalized_expected(style, effective_roles[role])
+        actual = style_snapshot(style, check)
+        expected = normalized_expected(style, _without_run_color(effective_roles[role]))
         for item in diff_expected(actual, expected):
             findings.append({"role": role, "style": mapping["style_name"], **item})
     coverage = role_coverage(check, spec.get("roles", {}), mappings)

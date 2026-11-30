@@ -122,6 +122,10 @@ independently pass full-page review, actual font checks, and key-page layout
 checks on the same final DOCX SHA-256. A missing, unresolved, or mismatched
 receipt holds release. Bind both reviews again when the final DOCX bytes change.
 
+For an explicit school text-color requirement, bind `font.color` to the
+applicable roles or template declarations. Review actual color in WPS and Word
+exports of the same final file. See [text color](references/engine-contract.md#text-color).
+
 When source requirements cover continued tables, read
 `docs/continued-table-acceptance.md`. Preserve source-bound manual fragments
 and distinguish observed native pagination from automatic XML header flags.

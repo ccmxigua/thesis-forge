@@ -144,6 +144,15 @@ Use `current_output_instance` / `docx_property_status` for the DOCX layer
 and `rendered_output_instance` for the PDF layer. The combined result never
 overrides the DOCX-layer evidence or waives formal release gates.
 
+Use Microsoft Word for the web or WPS Docs (online Writer) for authorized DOCX
+editor inspection, review, or editing; desktop apps are not a prerequisite
+for those tasks. Use the accessible editor to keep scoped work moving if the
+other is unavailable, without claiming the other editor passed. Record the
+actual editor, online document identity, visible version (or unknown),
+selection and observed result. Use the exact downloaded DOCX and its hash
+when an operation requires byte-level verification. An online view or online
+export is not automatically evidence for the formal dual-native gate below.
+
 For native acceptance, read `references/wps-native-acceptance.md` before any
 upload or edit. Import real observations with `native_acceptance.py record`.
 `pass_scoped` never changes Word/provider/submission flags. A missing export

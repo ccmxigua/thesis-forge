@@ -14,6 +14,19 @@ assignment, and the choice shown in either editor's font menu is not an
 independent measurement of the actual PDF embedding. Do not weaken the
 dual-native gate or require a PDF for a separate DOCX-only diagnosis.
 
+## Online editor work
+
+Word for the web and WPS Docs are allowed for authorized DOCX editing and
+scoped checks (e.g. font selection, pagination, and TOC navigation). Record
+observations separately for each editor and identify the source version.
+Continue scoped checks in either accessible editor when the other is
+unavailable. Do not label a browser review as a desktop observation, invent
+an app build, or treat a browser print/download, URL, or screenshot alone as a
+signed native export. The formal gate below still requires two supported,
+independently evidenced exports of the same final DOCX. If the available
+online route cannot supply the required evidence, report formal release as
+held and retain the scoped findings.
+
 ## Freeze and render
 
 1. Have the Word witness observe the existing Word export stage finalize and

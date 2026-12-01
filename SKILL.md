@@ -30,6 +30,16 @@ For reference-only blank leaves, use the [bounded diagnostic and optional causal
 
 ## Ordinary conversation: start here
 
+For LaTeX conversion, inherited editable DOCX, or recovery across Word/WPS,
+read the [LaTeX-to-Word native workflow](references/latex-to-word-native-workflow.md)
+before preparing a candidate. It covers input provenance, template/font evidence,
+OMML preservation versus visible layout, TOC/reference refresh, save/reopen and
+current-version readback, and two native PDFs bound to one DOCX. Preserve the
+existing editable baseline when that is the authorized input; an undocumented
+historical converter stays unknown. Record the exact editor/view/export route
+and keep synthetic probes separate from thesis acceptance. This workflow adds
+recovery guidance; the scoped and formal release gates below still apply.
+
 Use this skill directly in the invoking conversation. The current Agent does
 the semantic reading with its current model; do not launch another agent CLI,
 choose a model, set provider credentials, or edit global settings by default.

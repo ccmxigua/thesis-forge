@@ -63,6 +63,7 @@
     "prompts/extract-config.md",
     "reference.docx",
     "references/engine-contract.md",
+    "references/latex-to-word-native-workflow.md",
     "references/wps-native-acceptance.md",
     "requirements-runtime.txt",
     "resources/backend-capabilities.default.json",

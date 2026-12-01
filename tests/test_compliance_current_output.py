@@ -145,6 +145,36 @@ class CurrentOutputComplianceTests(unittest.TestCase):
         self.assertEqual(result["bound_rendered_findings"][0]["requirement_ids"], ["R1"])
         self.assertEqual(records[0]["status"], "generated_and_verified")
 
+    def test_pdf_font_failure_preserves_exact_docx_property_receipt(self) -> None:
+        report = {
+            "protocol": "rendered_format_audit_v1", "docx_sha256": DOCX_SHA,
+            "final_docx": {"sha256": DOCX_SHA}, "pdf_sha256": "b" * 64,
+            "submission_ready": False, "field_refresh_claimed": False,
+            "findings": [{"code": "rendered_pdf_font_mismatch", "expected": {
+                "role": "table_text", "style_name": "Table Text", "script": "cjk",
+                "name": "SimSun", "requirement_ids": ["R1"],
+            }, "actual_pdf_fonts": ["HYShuSongErKW"]}],
+        }
+        report["audit_sha256"] = sha256_json(report)
+        for initial, expected in (
+            (self.finalize([receipt()]), "verified"),
+            (self.finalize([receipt("failed")]), "failed"),
+            (self.finalize([]), "unverified"),
+        ):
+            with self.subTest(docx_property_result=expected):
+                result = reconcile_rendered_output_records(
+                    initial, self.requirements, {"table_text": {"style_name": "Table Text"}},
+                    report, DOCX_SHA,
+                )
+                row = result["records"][0]
+                self.assertEqual(row["current_output_instance"], initial[0]["current_output_instance"])
+                self.assertEqual(row["current_output_instance"]["status"], expected)
+                self.assertEqual(row["docx_property_status"], initial[0]["status"])
+                self.assertEqual(row["rendered_output_instance"]["status"], "failed")
+                self.assertEqual(row["rendered_output_instance"]["pdf_sha256"], "b" * 64)
+                self.assertEqual(row["status"], "failed")
+                self.assertFalse(result["submission_ready"])
+
     def test_rendered_report_wrong_requirement_ids_and_bad_hash_fail_closed(self) -> None:
         report = {
             "protocol": "rendered_format_audit_v1", "docx_sha256": DOCX_SHA,

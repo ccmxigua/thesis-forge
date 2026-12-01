@@ -125,6 +125,8 @@ def reconcile(
         rendered_report, current_docx_sha,
     )
     mode = historical.get("mode", "full")
+    # Keep serialized-DOCX compliance distinct from combined output readiness.
+    docx_property_summary = summarize(current_records, mode=mode, phase="formatting")["docx_compliance"]
     summary = summarize(rendered["records"], mode=mode, phase="formatting")
     summary["docx_fully_compliant"] = False
     summary["submission_ready"] = False
@@ -203,6 +205,7 @@ def reconcile(
         "bound_rendered_findings": rendered["bound_rendered_findings"],
         "unbound_rendered_findings": rendered["unbound_rendered_findings"],
         "summary": summary,
+        "docx_property_summary": docx_property_summary,
     }
 
     result_code = 0

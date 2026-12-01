@@ -111,6 +111,29 @@ do not force keep-next chains across prose, page/section breaks or ambiguous
 captions. Cover overflow under substituted fonts requires same-font/native
 comparison; never delete template borders or shrink fonts merely to fit.
 
+### Font diagnosis: start with the DOCX
+
+For a DOCX font or color question, inspect the exact file without generating a
+PDF. Locate the literal text/run and its Unicode code points; inspect effective
+font slots and size/color through direct properties, styles, defaults and
+themes. Distinguish ASCII digits, full-width characters and CJK symbols; honor
+the applicable script hint/slot. A font-table alternate name is not a run font
+assignment. Use the school's source requirement by role, not a global
+replacement. Keep a qualified or inherited property unverified if it cannot
+be resolved, and do not rewrite correct runs to work around a renderer.
+
+Report three separate observations: serialized DOCX properties, actual
+Word/WPS DOCX editor display (including exactly what was selected), and, only
+when required, the exact exported PDF's embedded font/appearance. The editor
+font menu displays the selected setting, not necessarily the glyph provider.
+A PDF substitution cannot fail a matching DOCX property receipt or prove a
+different editor glyph. It can still block a required rendered-output or
+dual-native release check. If only DOCX diagnosis was requested, do not
+export on its behalf or make PDF evidence a prerequisite for reporting DOCX.
+Use `current_output_instance` / `docx_property_status` for the DOCX layer
+and `rendered_output_instance` for the PDF layer. The combined result never
+overrides the DOCX-layer evidence or waives formal release gates.
+
 For native acceptance, read `references/wps-native-acceptance.md` before any
 upload or edit. Import real observations with `native_acceptance.py record`.
 `pass_scoped` never changes Word/provider/submission flags. A missing export

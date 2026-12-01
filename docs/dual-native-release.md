@@ -6,6 +6,14 @@ reopen the evidence. They report `dual_native_release.status=hold` when either
 app has missing, failed, unresolved, or stale evidence. Structure audits, review
 drafts, scoped WPS receipts, and separated delivery keep their own results.
 
+This gate measures formal render compatibility, not the serialized font
+assignment in the DOCX. A mismatch between the requested font and a PDF's
+embedded font remains a render finding; preserve the same-hash DOCX property
+result separately. An alternate font name in the DOCX font table is not a run
+assignment, and the choice shown in either editor's font menu is not an
+independent measurement of the actual PDF embedding. Do not weaken the
+dual-native gate or require a PDF for a separate DOCX-only diagnosis.
+
 ## Freeze and render
 
 1. Have the Word witness observe the existing Word export stage finalize and

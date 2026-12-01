@@ -111,6 +111,10 @@ class CurrentOutputReconciliationCliTests(unittest.TestCase):
             self.assertEqual(final["current_output_status"], "issues_found")
             self.assertEqual(final["records"][0]["status"], "failed")
             self.assertEqual(final["records"][0]["historical_status"], "generated_and_verified")
+            self.assertEqual(final["records"][0]["current_output_instance"]["status"], "verified")
+            self.assertEqual(final["records"][0]["rendered_output_instance"]["status"], "failed")
+            self.assertEqual(final["docx_property_summary"]["status"], "passed")
+            self.assertFalse(final["submission_ready"])
             self.assertEqual(final["current_output"]["docx_sha256"], digest(docx))
             self.assertTrue(audit_scorecard(docx, json.loads(scorecard_path.read_text()))["valid"])
 

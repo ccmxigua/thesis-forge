@@ -526,6 +526,10 @@ def reconcile_rendered_output_records(
                     "reason": "no current-hash serialized property evidence was supplied",
                 }
 
+    for record in output:
+        if record.get("scope") == "docx":
+            record["docx_property_status"] = record["status"]
+
     unbound_findings: list[dict[str, Any]] = []
     bound_findings: list[dict[str, Any]] = []
     for finding in report.get("findings", []):
@@ -556,17 +560,20 @@ def reconcile_rendered_output_records(
             for record in matching_records.values():
                 record["status"] = "failed" if severity == "failed" else "unverifiable"
                 record["verification_reason"] = (
-                    "A current, source-bound rendered output finding applies to this requirement."
+                    "The current rendered PDF failed this source requirement; see the separate DOCX property result."
                     if severity == "failed" else
-                    "Rendered output could not uniquely verify this bound requirement."
+                    "The rendered PDF could not verify this requirement; see the separate DOCX property result."
                 )
-                record["current_output_instance"] = {
-                    "protocol": "current_docx_instance_validation_v1",
+                rendered_instance = record.setdefault("rendered_output_instance", {
+                    "protocol": "current_rendered_output_instance_v1",
                     "docx_sha256": current_docx_sha256,
-                    "pdf_sha256": report.get("pdf_sha256"),
-                    "status": "failed" if severity == "failed" else "unverified",
-                    "finding": copy.deepcopy(finding),
-                }
+                    "pdf_sha256": report["pdf_sha256"],
+                    "status": "unverified",
+                    "findings": [],
+                })
+                if severity == "failed":
+                    rendered_instance["status"] = "failed"
+                rendered_instance["findings"].append(copy.deepcopy(finding))
             bound_findings.append({"finding": copy.deepcopy(finding),
                                    "requirement_ids": sorted(targets),
                                    "status": severity})

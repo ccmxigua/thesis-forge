@@ -153,6 +153,10 @@ selection and observed result. Use the exact downloaded DOCX and its hash
 when an operation requires byte-level verification. An online view or online
 export is not automatically evidence for the formal dual-native gate below.
 
+For native TOC updates, separate page-only refresh from full-table rebuild; use
+the read-only paired check in [TOC refresh boundaries](docs/toc-style-refresh-boundary.md)
+before reusing native exports. Do not infer footer pages or delete a nearby title.
+
 For native acceptance, read `references/wps-native-acceptance.md` before any
 upload or edit. Import real observations with `native_acceptance.py record`.
 `pass_scoped` never changes Word/provider/submission flags. A missing export

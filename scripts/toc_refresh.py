@@ -184,5 +184,15 @@ def request_toc_refresh(doc, *, apply=True, request_document_update=True):
             report['refresh_flags_written'] = True
         report['document_wide_update_requested'] = bool(apply and request_document_update)
         report['status'] = 'native_update_required'
-        report['required_action'] = 'Update the entire TOC in the target native engine, save/reopen, and compare each cached page with its actual destination/footer.'
+        report['native_refresh_pair_audit'] = {
+            'entrypoint': 'scripts/native_toc_refresh_audit.py',
+            'before_after_same_object_required': True,
+            'page_only_not_entire_table': True,
+        }
+        report['required_action'] = (
+            'Choose an explicit native TOC action: page numbers only when entries have not changed; '
+            'entire table when heading text, outline levels, or scope changed. Save/reopen, compare '
+            'both exact downloads with the paired audit, then verify each actual destination/footer. '
+            'Do not auto-delete a nearby title or use page-only evidence as an entire-table pass.'
+        )
     return report

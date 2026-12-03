@@ -62,3 +62,48 @@ markers and the scorecard are added. Successful receipts bind that final DOCX
 SHA-256. A failing final audit aborts the second commit. The first-stage DOCX
 and its prior receipts may remain for diagnostics: an unsuccessful run is HOLD,
 not a final deliverable, even if that intermediate receipt reports valid.
+
+## Verify an observed native refresh before accepting a derived file
+
+Use two exact downloaded DOCX files from the same authorized native object:
+one immediately before the explicit menu command, and one after save, close,
+and reopen. Retain distinct version/readback references for the operator.
+Refresh mode must come from what the operator actually selected, not from a
+dirty field or from noticing that numbers changed.
+
+- **Page numbers only:** use when titles, entries and scope have not changed.
+  For the supported scope (one complex TOC in a gallery with nested, matched
+  internal HYPERLINK/PAGEREF rows), require identical title formatting, TOC
+  instructions, links, bookmark targets and all non-cache document XML, apart
+  from a uniquely paired automatic caret marker. Each destination's actual
+  printed footer before and after the refresh must agree with the new cache.
+  Do not compute a printed page from a physical page, or equate Roman with
+  decimal. If cache bytes are unchanged, the report cannot prove recomputation.
+- **Entire table:** use for changed headings, levels or scope. The paired
+  command only checks title placement/appearance. It does not certify links,
+  destination page numbers, or a full refresh. Save and retain the uncorrected
+  export when the editor changes appearance. Restore the title manually only
+  on an authorized working copy when its role is unambiguous, then save,
+  reopen and recheck the affected title and all destinations. Do not delete a
+  same-name neighboring paragraph, especially one containing a bookmark or
+  revision. A changed gallery preamble is flagged regardless of its language. Additional scopes or unsupported layouts require review, never
+  guessed numbering or a simplified replacement of the TOC.
+- Neither mode attests a native renderer or approves release by itself. Compare
+  the actual editor-rendered title and linked destinations; keep all other
+  independent native and release checks. No school, title language, font or
+  numbering style is built into the audit.
+
+Run `python scripts/native_toc_refresh_audit.py before.docx after.docx
+--observations observed.json`. The observation supplies `app` (`wps_web` or
+`word_web`), `action` (`page_numbers_only` or `entire_table`), same-object
+`object_ref`, `saved_and_reopened: true`, the two `sha_pair` digests in order,
+and `titles` in TOC field order. Each title specifies `text` and `properties`
+from the bound formatting requirement: `font.size_pt`, `font.bold`, and
+`paragraph.alignment` are required; include the required script-specific faces
+(`font.latin`, `font.cjk`, `font.complex`) when the contract specifies them.
+For page-only checks also supply `rows` in actual order, each with `anchor`,
+`heading`, `before_cache`, `printed_page_before`, `printed_page_after`,
+`before_ref`, and `after_ref`. These are observed values, never synthetic or
+inferred. A successful structural result is `page_only_consistent` or
+`title_preserved_only`; an unsupported, ambiguous or changed scope exits 2
+with `review_required`. No output DOCX is produced.

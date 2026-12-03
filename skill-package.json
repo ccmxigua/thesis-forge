@@ -164,6 +164,7 @@
     "scripts/mapper-v2-to-tjufe.py",
     "scripts/merge_host_agent_review.py",
     "scripts/native_acceptance.py",
+    "scripts/native_toc_refresh_audit.py",
     "scripts/native_semantic_review.py",
     "scripts/native_wire_schema.py",
     "scripts/obligation_submission_gate.py",
@@ -300,6 +301,7 @@
     "tests/test_generated_cover_break_inheritance.py",
     "tests/test_guarded_reference_leaf.py",
     "tests/test_historical_clause_snapshot.py",
+    "tests/test_native_toc_refresh_audit.py",
     "tests/test_object_pagination_authority.py",
     "tests/test_object_pagination_keepnext_false.py",
     "tests/test_reconstructed_bundle_paths.py",
@@ -342,6 +344,7 @@
     "startup_readiness": "scripts/startup_readiness.py",
     "guarded_reference_leaf": "scripts/guarded_reference_leaf.py",
     "reference_leaf_correction": "scripts/reference_leaf_correction.py",
+    "native_toc_refresh_pair_audit": "scripts/native_toc_refresh_audit.py",
     "native_release_evidence": "scripts/dual_native_release.py",
     "post_render_acceptance": "scripts/post_render_acceptance.py",
     "submission_audit": "scripts/submission_audit.py"

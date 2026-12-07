@@ -140,11 +140,21 @@ def analyze(path: Path) -> dict[str, Any]:
     styles = {}
     for s in doc.styles:
         if s.type == 1: styles[s.name] = {"attributes": style_attributes(s), "samples": samples.get(s.name, [])}
+    # A running header often repeats “参考文献”. Only an actual body
+    # paragraph can be evidence for the bibliography heading role.
+    bibliography_heading_samples: dict[str, list[str]] = defaultdict(list)
+    for paragraph in all_body_paragraphs(doc):
+        heading = paragraph.text.strip()
+        rows = bibliography_heading_samples[paragraph.style.name]
+        if len(rows) < 8 and re.fullmatch(SAMPLE_RULES["bibliography_heading"], heading, re.I):
+            rows.append(heading)
     mappings = {}; questions = []; used_by: dict[str, set[str]] = defaultdict(set)
     for role in ROLE_RULES:
         candidates = []
         for name, evidence in styles.items():
-            value, reasons = score(role, name, evidence["samples"], structural.get(name))
+            role_samples = (bibliography_heading_samples.get(name, [])
+                            if role == "bibliography_heading" else evidence["samples"])
+            value, reasons = score(role, name, role_samples, structural.get(name))
             if value > 0: candidates.append({"style_name": name, "score": value, "reasons": reasons})
         candidates.sort(key=lambda x: (-x["score"], x["style_name"]))
         if not candidates: continue
@@ -207,7 +217,9 @@ def analyze(path: Path) -> dict[str, Any]:
             continue
         used_by[best["style_name"]].add(role)
         mappings[role] = {**best, "attributes": styles[best["style_name"]]["attributes"],
-                          "sample_texts": styles[best["style_name"]]["samples"], "resolved_by": "rule"}
+                          "sample_texts": (bibliography_heading_samples.get(best["style_name"], [])
+                                           if role == "bibliography_heading" else styles[best["style_name"]]["samples"]),
+                          "resolved_by": "rule"}
     return {"schema_version": "1.0", "source_document": str(path),
             "status": "needs_clarification" if questions else "rule_resolved",
             "mappings": mappings, "questions": questions,

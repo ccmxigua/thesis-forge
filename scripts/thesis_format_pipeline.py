@@ -2983,7 +2983,7 @@ def compile_preflight_plans(spec: dict[str, Any], effective_input: Path,
     return section_plan, assembly_result
 
 
-def _main(argv: list[str]) -> int:
+def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "requirements", type=Path,
@@ -3039,6 +3039,7 @@ def _main(argv: list[str]) -> int:
                    help="source-first human-reviewed obligation scopes for separate review-draft coverage assessment")
     p.add_argument("--allow-unresolved", action="store_true",
                    help="unsafe expert override: continue despite unresolved style-map questions; requirement questions still block")
+    p.add_argument("--prepare-semantic-review-only", action="store_true")
     p.add_argument("--allow-offline-review", action="store_true",
                    help="non-release test mode only; requires --output-policy review_draft and permits compilation without a native call receipt")
     p.add_argument("--offline-merge-receipt", type=Path,
@@ -3120,6 +3121,20 @@ def _main(argv: list[str]) -> int:
             p.error(f"obligation scope inventory does not exist: {args.obligation_scope_inventory}")
 
     work = args.work_dir.resolve()
+    if args.prepare_semantic_review_only and (
+        args.output_policy != "review_draft" or not args.allow_offline_review or not args.offline_merge_receipt
+        or not args.llm_response or args.current_session_semantic_review_response or args.semantic_review_runtime
+        or args.host_agent_audit or args.require_submission_ready or args.strict_release
+        or args.output.resolve() != work / "not-generated.docx"
+        or (work / "application").exists() or (work / "not-generated.docx").exists()
+        or ((work / "current-session.json").exists() and not current_session_preflight)
+    ):
+        p.error("request-only requires a dedicated offline review workspace, not an active current-session run")
+    if current_session_preflight:
+        from current_session import inspect_session
+        if (not args.prepare_semantic_review_only
+            or inspect_session(work, include_checks=False)["next_action"] != "prepare_semantic_review"):
+            p.error("current-session request-only stage requires a freshly merged registered run")
     current_code_fingerprint = runtime_code_fingerprint()
     offline_parent_identity: dict[str, Any] | None = None
     semantic_request_code_fingerprint = current_code_fingerprint["sha256"]
@@ -3187,6 +3202,9 @@ def _main(argv: list[str]) -> int:
         p.error("input must be a .tex or .docx file")
     if args.tex_overlay and source_suffix != ".tex":
         p.error("--tex-overlay is valid only with a .tex input")
+    if args.tex_overlay and not args.tex_overlay.is_file():
+        p.error("--tex-overlay must be a readable YAML file")
+    tex_overlay_record = file_record(args.tex_overlay) if args.tex_overlay else None
     output_path = args.output.resolve()
     if paths_alias((requirements_source, source_input, output_path)):
         p.error("requirements, source input, and output DOCX must be filesystem-distinct paths")
@@ -3204,6 +3222,29 @@ def _main(argv: list[str]) -> int:
         prior_manifest = candidate
         prior_status = candidate.get("status")
         allowed_reuse_statuses = {"completed"} if not args.llm_response else {"host_review_required"}
+        if (args.llm_response and not args.prepare_semantic_review_only
+            and prior_status == "semantic_review_request_ready"
+            and candidate.get("semantic_request_only") is True
+            and candidate.get("run_id") == args.run_id
+            and args.allow_offline_review and args.output_policy == "review_draft"):
+            from current_session import read_semantic_request
+            try:
+                request = read_semantic_request(work, {
+                    "run_id": args.run_id, "code_sha256": current_code_fingerprint["sha256"],
+                }, candidate)
+                if request["checks"]:
+                    from current_session_semantic_review import validate_current_session_semantic_review_response
+                    if args.current_session_semantic_review_response is None:
+                        raise ValueError("a bound semantic review response is required")
+                    validate_current_session_semantic_review_response(
+                        args.current_session_semantic_review_response, request,
+                        code_fingerprint_sha256=current_code_fingerprint["sha256"],
+                        output_policy=args.output_policy)
+                elif args.current_session_semantic_review_response is not None:
+                    raise ValueError("no semantic checks were requested")
+                allowed_reuse_statuses.add(prior_status)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                p.error(f"semantic preflight continuation refused: {exc}")
         if prior_status not in allowed_reuse_statuses:
             p.error(
                 "--allow-existing-work is limited to a completed supported-subset rebuild "
@@ -3228,6 +3269,8 @@ def _main(argv: list[str]) -> int:
                 "existing work directory is bound to a different source input; "
                 "start a fresh run directory instead of mixing stages"
             )
+        if (candidate.get("inputs") or {}).get("tex_overlay") != tex_overlay_record:
+            p.error("existing work directory TeX overlay differs from the frozen conversion input")
         prior_code_fingerprint = candidate.get("code_fingerprint")
         if prior_code_fingerprint != current_code_fingerprint:
             p.error(
@@ -3299,6 +3342,8 @@ def _main(argv: list[str]) -> int:
     # metadata extractor starts.  The outer wrapper can then close an
     # unexpected exception or KeyboardInterrupt as a truthful terminal state
     # instead of leaving an untracked invocation.
+    if tex_overlay_record is not None:
+        manifest["inputs"]["tex_overlay"] = tex_overlay_record
     write_json(manifest_path, manifest)
 
     effective_input = source_input
@@ -3306,6 +3351,7 @@ def _main(argv: list[str]) -> int:
         converted_dir = work / "source-conversion"
         converted_dir.mkdir(parents=True, exist_ok=True)
         effective_input = converted_dir / "source.docx"
+        conversion_path = converted_dir / "conversion-manifest.json"
         prior_intermediate = prior_manifest.get("intermediate_docx") if prior_manifest else None
         reusable_intermediate = (
             isinstance(prior_intermediate, dict)
@@ -3324,6 +3370,11 @@ def _main(argv: list[str]) -> int:
                 "start a fresh run directory instead of overwriting it"
             )
         if reusable_intermediate:
+            old_conversion = prior_manifest.get("conversion_manifest")
+            if old_conversion is not None:
+                if not conversion_path.is_file() or file_record(conversion_path) != old_conversion:
+                    p.error("pinned LaTeX conversion manifest changed; do not reuse intermediate")
+                manifest["conversion_manifest"] = old_conversion
             steps.append({
                 "name": "latex_to_docx_reuse",
                 "command": [],
@@ -3334,13 +3385,22 @@ def _main(argv: list[str]) -> int:
         else:
             convert_cmd = ["bash", str(ROOT / "convert.sh"), str(source_input), str(effective_input)]
             if args.tex_overlay:
-                convert_cmd.append(str(args.tex_overlay.resolve()))
-                manifest["inputs"]["tex_overlay"] = file_record(args.tex_overlay)
+                convert_cmd.extend(["--config", str(args.tex_overlay.resolve())])
+            convert_cmd.extend(["--manifest", str(conversion_path)])
             convert_cmd.extend(args.pandoc_arg)
             result = run_step("latex_to_docx", convert_cmd, steps, env={**os.environ, "PYTHON": sys.executable})
             if result.returncode or not effective_input.exists():
                 manifest.update(status="failed", reason="LaTeX to DOCX conversion failed")
                 write_json(manifest_path, manifest); print(json.dumps(manifest, ensure_ascii=False)); return result.returncode or 2
+            if tex_overlay_record is not None:
+                consumed_overlay = (read_json(conversion_path).get("sources") or {}).get("input_config") if conversion_path.is_file() else None
+                expected_overlay = {k: tex_overlay_record[k] for k in ("path", "sha256")}
+                if consumed_overlay != expected_overlay or file_record(args.tex_overlay) != tex_overlay_record:
+                    manifest.update(status="failed", reason="conversion did not consume the pinned TeX overlay")
+                    write_json(manifest_path, manifest)
+                    return 2
+            if conversion_path.is_file():
+                manifest["conversion_manifest"] = file_record(conversion_path)
         manifest["intermediate_docx"] = file_record(effective_input)
 
     # Resolve thesis metadata before requirements extraction so the exact
@@ -4276,6 +4336,25 @@ def _main(argv: list[str]) -> int:
         print(json.dumps(manifest, ensure_ascii=False))
         return 14
     write_json(manifest_path, manifest)
+    if args.prepare_semantic_review_only:
+        manifest["semantic_request_only"] = True
+        stage_docx = apply_dir / "private-semantic-stage.docx"
+        apply_cmd[4] = str(stage_docx)
+        apply_cmd.append("--prepare-semantic-review-only")
+        write_json(manifest_path, manifest)
+        try:
+            result = run_step("prepare_exact_semantic_request", apply_cmd, steps)
+        finally:
+            if stage_docx.is_file():
+                stage_docx.unlink()
+        request_path = apply_dir / "semantic-review-request-only.json"
+        ready = result.returncode == 0 and request_path.is_file() and not args.output.exists()
+        manifest.update(status="semantic_review_request_ready" if ready else "failed",
+                        semantic_request_record=file_record(request_path) if ready else None,
+                        submission_ready=False, review_draft_ready=False)
+        write_json(manifest_path, manifest)
+        print(json.dumps(manifest, ensure_ascii=False))
+        return 0 if ready else 14
     result = run_step("apply_and_validate", apply_cmd, steps)
     report = read_json(apply_dir / "validation-report.json") if (apply_dir / "validation-report.json").exists() else None
     applied_section_plan_path = apply_dir / "section-plan-applied.json"
@@ -4599,10 +4678,10 @@ def _work_dir_from_argv(argv: list[str]) -> Path | None:
     return None
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, current_session_preflight: bool = False) -> int:
     """Run the pipeline and close an already-created manifest on interruption."""
     try:
-        return _main(argv)
+        return _main(argv, current_session_preflight=current_session_preflight)
     except KeyboardInterrupt as exc:
         work = _work_dir_from_argv(argv)
         if work is not None:

@@ -50,6 +50,30 @@ def _require_digest(value: Any, label: str) -> str:
     return value
 
 
+def build_semantic_review_request(
+    checks: list[dict[str, Any]], *, case_id: str, run_id: str | None,
+    source_path: Path, format_spec_path: Path,
+) -> dict[str, Any]:
+    """Reproduce the formatter's exact ordered, post-layout review request.
+
+    Request assembly alone grants no review outcome or release authority.
+    The source is the application input DOCX, not an upstream LaTeX path.
+    """
+    frozen_checks = copy.deepcopy(checks)
+    return {
+        "schema_version": "1.0",
+        "protocol": "native_semantic_content_review_v1",
+        "case_id": case_id,
+        "run_id": run_id,
+        "source_sha256": sha256_file(source_path),
+        "format_spec_sha256": sha256_file(format_spec_path),
+        "document_text_sha256": sha256_json([
+            [item["check_id"], item["document_text"]] for item in frozen_checks
+        ]),
+        "checks": frozen_checks,
+    }
+
+
 def current_session_binding(
     request: dict[str, Any], *, code_fingerprint_sha256: str,
 ) -> dict[str, Any]:

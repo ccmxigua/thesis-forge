@@ -228,7 +228,7 @@ typography:
   heading_line_spacing:
     value: 20
     unit: pt
-  heading_line_rule: "atLeast"
+  heading_line_rule: "exact"
   footnote_line_spacing:
     value: 15
     unit: pt
@@ -284,7 +284,7 @@ figures_tables:
 
 equations:
   numbering: "chapter-seq"
-  label_format: "（{chapter}-{seq}）"
+  label_format: "（{chapter}.{seq}）"
   block_style: "EquationBlock"
   label_font_size: 12
   label_font_cn: "SimSun"

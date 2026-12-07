@@ -102,12 +102,15 @@ def pipeline_command(args: argparse.Namespace, *, prepare_host_review: bool = Fa
         if semantic_review_runtime or semantic_review_model:
             raise ValueError("current-session semantic response cannot be mixed with a native semantic reviewer")
         command += ["--current-session-semantic-review-response", str(current_session_semantic_review_response)]
+    if getattr(args, "prepare_semantic_review_only", False):
+        command.append("--prepare-semantic-review-only")
     if semantic_review_runtime:
         command += ["--semantic-review-runtime", semantic_review_runtime,
                     "--semantic-review-model", str(semantic_review_model)]
     if semantic_review_reasoning_effort is not None:
         command += ["--semantic-review-reasoning-effort", semantic_review_reasoning_effort]
     for option, value in (("--style-template", args.style_template),
+                          ("--tex-overlay", getattr(args, "tex_overlay", None)),
                           ("--thesis-profile", args.thesis_profile),
                           ("--template-profile", args.template_profile),
                           ("--render-report", args.render_report)):
@@ -142,6 +145,7 @@ def main(argv: list[str], *, stage_executor=None) -> int:
     p.add_argument("--work-dir", type=Path,
                    help="run directory; preparation defaults to a new build/thesis-forge-<uuid> under the caller's directory; continuation requires the same directory")
     p.add_argument("--style-template", type=Path)
+    p.add_argument("--tex-overlay", type=Path, help="explicit TeX conversion configuration; not official evidence")
     p.add_argument("--thesis-profile", type=Path)
     p.add_argument("--template-profile", type=Path,
                    help="official template profile required by strict release")
@@ -155,6 +159,7 @@ def main(argv: list[str], *, stage_executor=None) -> int:
                    help="offline complete contract-3.0 response, or an explicitly bound legacy 2.1 response, produced by the current host Agent")
     p.add_argument("--current-session-semantic-review-response", type=Path,
                    help="separate exact-input-bound current-session abstract review; review_draft only, no native/model attestation")
+    p.add_argument("--prepare-semantic-review-only", action="store_true")
     p.add_argument("--offline-review-draft", action="store_true",
                    help="complete the current agent's merged packet response as a non-release draft without Codex/OpenClaw CLI; never submission-ready")
     p.add_argument("--offline-parent-merge-receipt", type=Path,
@@ -237,7 +242,7 @@ def main(argv: list[str], *, stage_executor=None) -> int:
     # directory first, so a loaded skill also works outside its checkout.
     for field in ("requirements", "input", "output", "work_dir", "llm_response",
                   "current_session_semantic_review_response", "style_template", "thesis_profile", "template_profile", "render_report",
-                  "offline_parent_merge_receipt", "profile_confirmation_migration"):
+                  "offline_parent_merge_receipt", "profile_confirmation_migration", "tex_overlay"):
         value = getattr(args, field)
         if value is not None:
             setattr(args, field, value.resolve())
@@ -252,6 +257,12 @@ def main(argv: list[str], *, stage_executor=None) -> int:
             setattr(args, field, str(Path(value).resolve()))
     if args.output_policy == "review_draft" and (args.require_submission_ready or args.strict_release):
         p.error("--require-submission-ready/--strict-release require --output-policy submission")
+    if args.prepare_semantic_review_only and (
+        not args.llm_response or not args.offline_review_draft or args.output_policy != "review_draft"
+        or args.auto_host_agent or args.current_session_semantic_review_response
+        or args.strict_release or args.require_submission_ready or args.output
+    ):
+        p.error("request-only requires offline manual review_draft and no output path or reviewer")
     if args.offline_review_draft and (
         not args.llm_response or args.output_policy != "review_draft"
         or args.require_submission_ready or args.strict_release
@@ -288,7 +299,7 @@ def main(argv: list[str], *, stage_executor=None) -> int:
         args.prepare_agent_review, args.auto_host_agent, bool(args.llm_response),
     )) > 1:
         p.error("choose exactly one of --prepare-agent-review, --auto-host-agent, or --llm-response")
-    if not args.prepare_agent_review and not args.output:
+    if not args.prepare_agent_review and not args.prepare_semantic_review_only and not args.output:
         p.error("output is required for final formatting; use --prepare-agent-review for the preparation stage")
     if args.host_agent_timeout <= 0:
         p.error("--host-agent-timeout must be a positive integer")

@@ -183,7 +183,8 @@ local function is_en_abstract(title)
 end
 
 local function is_ack(title)
-  return trim(title) == '后记' or trim(title) == '后 记'
+  local t = trim(title)
+  return t == '后记' or t == '后 记' or t == '致谢' or t == '致 谢'
 end
 
 local function is_refs(title)
@@ -343,10 +344,10 @@ local function inject_blank_lines(blocks, count, style)
   end
 end
 
-local function build_frontmatter(meta, en_title_override)
+local function build_frontmatter(meta, en_title_override, has_explicit_title_page)
   local blocks = List:new()
   local insert_cover = meta_bool(meta, 'insert_cover', true)
-  local insert_title_page = meta_bool(meta, 'insert_title_page', true)
+  local insert_title_page = meta_bool(meta, 'insert_title_page', true) and not has_explicit_title_page
 
   if insert_cover then
     local cover_degree_line = meta_str(meta, 'cover_degree_line')
@@ -377,6 +378,18 @@ local function build_frontmatter(meta, en_title_override)
     local submit_date_cn = meta_str(meta, 'submit_date_cn')
 
     if #cover_top_lines > 0 or cn_title ~= '' then
+      -- An explicit nonblank cover prefix owns the first rendered page.
+      -- Keep Pandoc's title/author metadata for the DOCX core properties;
+      -- mark the boundary so the DOCX postprocessor can remove only the
+      -- writer-generated body prelude before the authored cover.
+      if FORMAT == 'docx' and top_lines_defined then
+        for _, top_line in ipairs(cover_top_lines) do
+          if trim(top_line) ~= '' then
+            blocks:insert(pandoc.Para({pandoc.Str('TJUFE_EXPLICIT_OUTER_COVER_BOUNDARY')}))
+            break
+          end
+        end
+      end
       for _, top_line in ipairs(cover_top_lines) do
         blocks:insert(styled_para(top_line, 'Cover Top Line'))
       end
@@ -476,17 +489,17 @@ local function build_frontmatter(meta, en_title_override)
 
     if degree_type ~= '' or cn_title ~= '' then
       if class_no ~= '' then
-        blocks:insert(styled_para('分类号：' .. class_no, 'TitlePageMeta'))
+        blocks:insert(styled_para('分类号：' .. class_no, 'Title Page Meta'))
       end
       if udc ~= '' then
-        blocks:insert(styled_para('UDC：' .. udc, 'TitlePageMeta'))
+        blocks:insert(styled_para('UDC：' .. udc, 'Title Page Meta'))
       end
       if confidentiality ~= '' then
-        blocks:insert(styled_para('密  级：' .. confidentiality, 'TitlePageMeta'))
+        blocks:insert(styled_para('密  级：' .. confidentiality, 'Title Page Meta'))
       end
       inject_blank_lines(blocks, 1)
       if degree_type ~= '' then
-        blocks:insert(styled_para(degree_type, 'TitlePageDegree'))
+        blocks:insert(styled_para(degree_type, 'Title Page Degree'))
       end
       inject_blank_lines(blocks, 1)
       if cn_title ~= '' then
@@ -587,7 +600,45 @@ function Pandoc(doc)
     ack_signature_inserted = true
   end
 
-  for _, b in ipairs(build_frontmatter(doc.meta, en_title)) do
+  -- Preserve a scope-bounded authored title page rather than duplicating
+  -- it with the metadata-generated one. Match both actual titles before
+  -- the first abstract/body chapter. Do not remove or merge source blocks.
+  local authored_title_page = nil
+  local authored_degree_present = false
+  local declared_title_page_degree = meta_str(doc.meta, 'degree_type')
+  local candidates = {}
+  local expected_cn = meta_str(doc.meta, 'cn_title')
+  for index, block in ipairs(doc.blocks) do
+    if block.t == 'Header' and block.level == 1 then
+      local title = trim(block.content)
+      if is_cn_abstract(title) or is_en_abstract(title)
+          or not (block.classes and block.classes:includes('unnumbered')) then break end
+      if title == '扉页' or title:lower() == 'title page' then
+        table.insert(candidates, index)
+      end
+    end
+  end
+  if #candidates == 1 and expected_cn ~= '' and en_title ~= '' then
+    local index = candidates[1]
+    local cn_match, en_match = false, false
+    for j = index + 1, #doc.blocks do
+      local item = doc.blocks[j]
+      if item.t == 'Header' then break end
+      if item.t == 'Para' then
+        local value = trim(item.content)
+        if declared_title_page_degree ~= '' and value == declared_title_page_degree then
+          authored_degree_present = true
+        end
+        local cn = value:match('^中文题目：%s*(.+)$') or value:match('^中文题目:%s*(.+)$')
+        local en = value:match('^英文题目：%s*(.+)$') or value:match('^英文题目:%s*(.+)$')
+        if cn and trim(cn) == trim(expected_cn) then cn_match = true end
+        if en and trim(en) == trim(en_title) then en_match = true end
+      end
+    end
+    if cn_match and en_match then authored_title_page = index end
+  end
+
+  for _, b in ipairs(build_frontmatter(doc.meta, en_title, authored_title_page ~= nil)) do
     push(b)
   end
 
@@ -596,7 +647,20 @@ function Pandoc(doc)
   local want_toc = meta_bool(doc.meta, 'insert_toc', true)
   local appendix_mode = false
 
-  for _, block in ipairs(doc.blocks) do
+  -- Pandoc's LaTeX reader consumes \tableofcontents. A fallback inserted
+  -- before the first Heading 1 must not mistake pre-abstract declarative
+  -- headings (title page, authorization, etc.) for the end of front matter.
+  local last_abstract_index = 0
+  for index, block in ipairs(doc.blocks) do
+    if block.t == 'Header' and block.level == 1 then
+      local title = trim(block.content)
+      if is_cn_abstract(title) or is_en_abstract(title) then
+        last_abstract_index = index
+      end
+    end
+  end
+
+  for block_index, block in ipairs(doc.blocks) do
     if mode == 'ack' and block.t == 'Header' then
       flush_ack_signature()
     end
@@ -607,7 +671,32 @@ function Pandoc(doc)
       appendix_mode = true
     elseif block.t == 'Header' then
       local title = trim(block.content)
-      if block.level == 1 then
+      local next_block = doc.blocks[block_index + 1]
+      local unnumbered = block.classes and block.classes:includes('unnumbered')
+      -- The TeX preprocessor emits an unnumbered bibliography section
+      -- followed by exact entry sentinels. Pandoc can number its heading
+      -- level relative to \chapter in this document; identify the structural
+      -- list, not an arbitrary subsection with the same visible title.
+      local legacy_bibliography = is_refs(title) and unnumbered and
+        next_block and next_block.t == 'Para' and
+        trim(next_block.content):match('^TJUFE_LABEL__[^%s]+__%s+%[%d+%]')
+      if block_index == authored_title_page then
+        mode = 'normal'
+        ensure_pagebreak()
+        push(clone_header_with_style(block, 'heading 1', block.content))
+        if declared_title_page_degree ~= '' and not authored_degree_present then
+          -- This value is from source/config, not an inferred school or degree.
+          push(styled_para(declared_title_page_degree, 'Title Page Degree'))
+        end
+      elseif legacy_bibliography and block.level ~= 1 then
+        mode = 'refs'
+        appendix_mode = false
+        ensure_pagebreak()
+        local heading = pandoc.Header(1, block.content)
+        heading.attr = styled_attr(block.attr, 'heading 1')
+        push(heading)
+        inject_blank_lines(out, 2)
+      elseif block.level == 1 then
         if is_cn_abstract(title) then
           mode = 'cn_abstract'
           ensure_pagebreak()
@@ -637,6 +726,12 @@ function Pandoc(doc)
           ensure_pagebreak()
           push(clone_header_with_style(block, 'heading 1', block.content))
           inject_blank_lines(out, 2)
+        elseif appendix_mode and not is_appendix(title) and block.classes and block.classes:includes('unnumbered') then
+          -- A source-starred heading is not a new appendix or a new counter slot.
+          -- Keep appendix mode for following genuinely numbered appendices.
+          ensure_pagebreak()
+          push(clone_header_with_style(block, 'heading 1', block.content))
+          inject_blank_lines(out, 2)
         elseif appendix_mode or is_appendix(title) then
           mode = 'appendix'
           appendix_no = appendix_no + 1
@@ -651,7 +746,7 @@ function Pandoc(doc)
           push(clone_header_with_style(block, 'heading 1', prefixed_header_content(block, string.format('附录%s', appendix_label))))
           inject_blank_lines(out, 2)
         else
-          if want_toc and not inserted_toc then
+          if want_toc and not inserted_toc and block_index > last_abstract_index then
             ensure_pagebreak()
             push(styled_para('目 录', 'TOC Heading'))
             inject_blank_lines(out, 2)

@@ -515,7 +515,10 @@
       "type": "object",
       "properties": {
         "size": {
-          "type": "string"
+          "anyOf": [
+            {"type": "string"},
+            {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0.009, "maximum": 558.8}}
+          ]
         },
         "orientation": {
           "enum": [

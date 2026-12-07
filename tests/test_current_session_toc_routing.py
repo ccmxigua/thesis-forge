@@ -81,3 +81,22 @@ def test_uncached_non_toc_fields_do_not_request_toc_refresh(tmp_path):
         d.save(path);before=path.read_bytes()
         assert cs.toc_routing(path)['toc_action']=='not_present'
         assert path.read_bytes()==before
+
+def test_distinguishes_uncached_and_populated_toc(tmp_path):
+    from test_native_toc_refresh_audit import docfile, node
+    from toc_refresh import request_toc_refresh
+    empty=tmp_path/'bootstrap.docx'
+    d=Document();p=d.add_paragraph()
+    p.add_run()._r.append(node('fldChar', fldCharType='begin'))
+    instruction=node('instrText');instruction.text='TOC \\h'
+    p.add_run()._r.append(instruction)
+    for mark in ('separate','end'):
+        p.add_run()._r.append(node('fldChar', fldCharType=mark))
+    d.save(empty)
+    full=tmp_path/'cache.docx';docfile(full)
+    assert cs.toc_routing(empty)['bootstrap_required'] is True
+    assert cs.toc_routing(empty)['page_numbers_only_eligible'] is False
+    assert cs.toc_routing(full)['bootstrap_required'] is False
+    assert cs.toc_routing(full)['page_numbers_only_eligible'] is True
+    assert request_toc_refresh(Document(empty),apply=False)['page_numbers_only_eligible'] is False
+    assert request_toc_refresh(Document(full),apply=False)['page_numbers_only_eligible'] is True

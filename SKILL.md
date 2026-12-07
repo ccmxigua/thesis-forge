@@ -69,8 +69,14 @@ report the missing capability rather than claim universal execution.
 4. Use `current_session.py status`, `next`, or `resume --work-dir <run>` to
    inspect the existing authoritative artifacts. Resume is read-only and
    never repeats a pending or uncertain operation. When the next action is
-   `generate_candidate`, use `current_session.py generate --work-dir <run>
-   --operation-id <stable-unique-id>` to reserve the candidate before creation.
+   `prepare_semantic_review`, run `current_session.py prepare-semantic-review
+   --work-dir <run>`. It stages the exact request without reserving a candidate.
+   Review the resulting checks against the actual staged text and author a
+   response bound to that request. For `generate_candidate`, use
+   `current_session.py generate --work-dir <run> --operation-id <stable-unique-id>
+   --semantic-response <response.json>`; omit the response only when the
+   request contains no checks. Missing or drifted review does not reserve a
+   candidate. This is a review draft, not independent or native approval.
 5. Issue `session_review.py issue --work-dir <run> --role source_format`.
    Give the immutable task snapshots to a fresh internal read-only reviewer,
    retaining the real host task identity. Do not have the author review itself.

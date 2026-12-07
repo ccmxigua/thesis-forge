@@ -7,12 +7,48 @@ import io
 from pathlib import Path
 import subprocess
 import sys
-from semantic_contract import strict_json_read, strict_json_dumps, sha256_file
+from semantic_contract import strict_json_read, strict_json_dumps, sha256_file, sha256_json
 from validation_budget import atomic_json, read_budget, reserve_operation, record_operation
 ROOT=Path(__file__).resolve().parents[1]
 CONFIG='current-session.json'
 PACKETS=('extraction-manifest.json','host-agent-review-manifest.json','llm-request.json','llm-request-chunks.json')
 CONFIG_KEYS={'schema_version','campaign','campaign_id','author_task_id','requirements','input','run_id','code_sha256','packet_hashes'}
+
+
+def template_record(path: Path) -> dict:
+    path=Path(path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower()!='.docx':
+        raise ValueError('style template must be a readable DOCX file')
+    return {'path':str(path),'bytes':path.stat().st_size,'sha256':sha256_file(path)}
+
+
+def verify_template_binding(record: dict, manifest: dict) -> None:
+    if (not isinstance(record,dict) or set(record)!={'path','bytes','sha256'}
+        or template_record(Path(record['path']))!=record
+        or manifest['inputs'].get('style_template')!=record
+        or manifest['inputs'].get('official_template_source')!='style_template'):
+        raise ValueError('official style template bytes or provenance changed')
+
+
+def overlay_record(path: Path) -> dict:
+    path=Path(path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() not in {'.yaml','.yml'}:
+        raise ValueError('TeX overlay must be a readable YAML file')
+    return {'path':str(path),'bytes':path.stat().st_size,'sha256':sha256_file(path)}
+
+
+def verify_overlay_binding(record: dict, manifest: dict) -> None:
+    if (not isinstance(record,dict) or set(record)!={'path','bytes','sha256'}
+        or overlay_record(Path(record['path']))!=record
+        or manifest['inputs'].get('tex_overlay')!=record):
+        raise ValueError('TeX overlay bytes or pipeline binding changed')
+    conversion=manifest['conversion_manifest']
+    path=Path(conversion['path'])
+    if sha256_file(path)!=conversion['sha256']:
+        raise ValueError('conversion manifest changed')
+    consumed=strict_json_read(path)['sources']['input_config']
+    if consumed!={key:record[key] for key in ('path','sha256')}:
+        raise ValueError('converter did not consume the pinned TeX overlay')
 
 
 def current_code_sha256() -> str:
@@ -22,7 +58,19 @@ def current_code_sha256() -> str:
 
 def session_context(work_dir: Path) -> dict:
     work=Path(work_dir).resolve();config=strict_json_read(work/CONFIG)
-    if not isinstance(config,dict) or set(config)!=CONFIG_KEYS or config['schema_version']!='thesis-current-session/v1':raise ValueError('invalid session configuration')
+    if not isinstance(config,dict):raise ValueError('invalid session configuration')
+    version=config.get('schema_version')
+    valid={'thesis-current-session/v1':CONFIG_KEYS,'thesis-current-session/v2':CONFIG_KEYS|{'style_template'}}
+    keys=set(config)
+    if version=='thesis-current-session/v4':
+        required=CONFIG_KEYS|{'tex_overlay'}
+        if not required<=keys or keys-required-{'style_template','source_evidence'}:
+            raise ValueError('invalid TeX-overlay session')
+    elif version=='thesis-current-session/v3':
+        allowed=CONFIG_KEYS|{'source_evidence'}
+        if keys not in (allowed,allowed|{'style_template'}): raise ValueError('invalid source-evidence session')
+    elif version not in valid or keys!=valid[version]:
+        raise ValueError('invalid session configuration')
     return {'work':work,'config':config,'manifest':strict_json_read(work/'pipeline-manifest.json')}
 
 
@@ -38,6 +86,8 @@ def _current_pipeline_stage(command: list[str], label: str, *, timeout: int) -> 
     if len(command)<2 or command[0]!=sys.executable or Path(command[1]).resolve()!=ROOT/'scripts/thesis_format_pipeline.py':
         raise ValueError('current-session executor accepts the deterministic pipeline only')
     from thesis_format_pipeline import main as deterministic_main
+    if '--prepare-semantic-review-only' in command[2:]:
+        return deterministic_main(command[2:], current_session_preflight=True)
     return deterministic_main(command[2:])
 
 
@@ -58,14 +108,20 @@ def _invoke_pipeline(command: list[str]) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(command,returncode,stdout.getvalue(),stderr.getvalue())
 
 
-def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path,*,author_task_id: str | None=None) -> dict:
+def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path,*,author_task_id: str | None=None,style_template: Path | None=None,source_evidence_contract: Path | None=None,tex_overlay: Path | None=None) -> dict:
     requirements,input,work,campaign=(Path(p).resolve() for p in (requirements,input,work_dir,campaign))
     if work.exists():raise ValueError('existing work directory must use resume; never overwrite it')
     budget=read_budget(campaign)
-    for source in (requirements,input):
+    template=template_record(style_template) if style_template is not None else None
+    overlay=overlay_record(tex_overlay) if tex_overlay is not None else None
+    if overlay and input.suffix.lower()!='.tex':
+        raise ValueError('TeX overlay requires TeX input')
+    for source in (requirements,input)+tuple(Path(record['path']) for record in (template,overlay) if record):
         if not source.is_file():raise ValueError(f'missing source: {source}')
         if work==source or work in source.parents:raise ValueError('sources must remain outside work directory')
     command=[sys.executable,str(ROOT/'scripts/thesis_format.py'),str(requirements),str(input),'--work-dir',str(work)]
+    if template:command+=['--style-template',template['path']]
+    if overlay:command+=['--tex-overlay',overlay['path']]
     result=_invoke_pipeline(command)
     if result.returncode:raise ValueError(f'preparation failed ({result.returncode}); retain {work} for diagnosis: {result.stderr[-1500:]} {result.stdout[-1500:]}')
     manifest=strict_json_read(work/'pipeline-manifest.json');review=work/'review/requirements'
@@ -73,6 +129,21 @@ def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path
             'author_task_id':author_task_id,'requirements':str(requirements),'input':str(input),
             'run_id':manifest['run_id'],'code_sha256':current_code_sha256(),
             'packet_hashes':{name:sha256_file(review/name) for name in PACKETS}}
+    if template:
+        verify_template_binding(template,manifest)
+        config.update(schema_version='thesis-current-session/v2',style_template=template)
+    if source_evidence_contract is not None:
+        contract=Path(source_evidence_contract).resolve(strict=True)
+        if input.suffix.lower()!='.tex' or work in contract.parents:
+            raise ValueError('source-evidence contract requires external TeX source evidence')
+        config.update(schema_version='thesis-current-session/v3',
+                      source_evidence={'path':str(contract),'sha256':sha256_file(contract),
+                                       'conversion_sha256':manifest['conversion_manifest']['sha256']})
+        from source_review_inventory import session_source_inventory
+        session_source_inventory(work,config,manifest)
+    if overlay:
+        verify_overlay_binding(overlay,manifest)
+        config.update(schema_version='thesis-current-session/v4',tex_overlay=overlay)
     atomic_json(work/CONFIG,config)
     return inspect_session(work)
 
@@ -88,6 +159,18 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
         for field,record_name in (('requirements','requirements'),('input','source')):
             record=source_records[record_name];path=Path(config[field])
             if str(path)!=record['path'] or not path.is_file() or sha256_file(path)!=record['sha256']:reasons.append(f'{field}_bytes_changed')
+        if 'style_template' in config:
+            try:verify_template_binding(config['style_template'],manifest)
+            except (OSError,ValueError,KeyError,TypeError):reasons.append('official_template_changed_or_unbound')
+        if 'tex_overlay' in config or source_records.get('tex_overlay') is not None:
+            try:verify_overlay_binding(config['tex_overlay'],manifest)
+            except (OSError,ValueError,KeyError,TypeError):reasons.append('tex_overlay_changed_or_unbound')
+        if 'source_evidence' in config:
+            try:
+                from source_review_inventory import session_source_inventory
+                session_source_inventory(work,config,manifest)
+            except (OSError,ValueError,KeyError,TypeError):
+                reasons.append('source_review_evidence_changed_or_unverified')
         if config['run_id']!=manifest.get('run_id'):reasons.append('run_identity_changed')
         if current_code_sha256()!=config['code_sha256'] or manifest.get('code_fingerprint',{}).get('sha256')!=config['code_sha256']:reasons.append('code_changed')
         status['budgets']=read_budget(Path(config['campaign']))
@@ -116,7 +199,7 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
                 if status['internal_review']['status']=='host_observed_scoped':
                     status['next_action']='complete_scoped' if native['native_checks']['wps']['status']=='pass_scoped' else 'native_acceptance'
             return status
-        if manifest.get('status')!='host_review_required':
+        if manifest.get('status') not in {'host_review_required','semantic_review_request_ready'}:
             reasons.append('pipeline_not_ready:'+str(manifest.get('status')));return status
         packet_manifest=strict_json_read(review/'host-agent-review-manifest.json')
         from requirements_engine import validate_host_review_chunk_source_projection
@@ -133,7 +216,13 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
             receipt=strict_json_read(review/'merge-receipt.json')
             from offline_review_receipt import validate_offline_merge_receipt
             validate_offline_merge_receipt(response_path=Path(receipt['merged_response_path']),receipt_path=review/'merge-receipt.json',extraction_manifest=strict_json_read(review/'extraction-manifest.json'),work=work)
-            status['next_action']='generate_candidate'
+            if manifest['status']=='host_review_required':
+                status['next_action']='prepare_semantic_review'
+            else:
+                request=read_semantic_request(work,config,manifest)
+                status['semantic_review_request']={'path':str(semantic_request_path(work)),
+                                                   'checks':len(request['checks'])}
+                status['next_action']='generate_candidate'
     except (ValueError,KeyError,TypeError,OSError) as exc:
         status['blocked_reasons'].append(str(exc));status['next_action']='blocked'
     return status
@@ -150,7 +239,7 @@ def toc_routing(candidate: Path) -> dict:
         members = {name: archive.read(name) for name in archive.namelist()}
     root = etree.fromstring(members['word/document.xml'], parser=etree.XMLParser(resolve_entities=False, no_network=True))
     from types import SimpleNamespace
-    from toc_refresh import collect_field_ranges, flatten_fields
+    from toc_refresh import collect_field_ranges, flatten_fields, toc_cache_state
     body = root.find('w:body', NS)
     if body is None:
         return {'toc_action': 'native_refresh_required', 'reasons': ['Missing document body; field scope cannot be established.']}
@@ -175,6 +264,9 @@ def toc_routing(candidate: Path) -> dict:
                 'reasons': ['Field structure unresolved: ' + ', '.join(structural_errors)]}
     if not has_toc:
         return {'toc_action': 'not_present', 'reasons': []}
+    cache_states = [toc_cache_state(field) for field in parsed_fields if field['opcode'] == 'TOC']
+    if not cache_states:
+        cache_states = ['unresolved']
     reasons = []
     try:
         _effective_page_numbering(root, members)
@@ -183,7 +275,9 @@ def toc_routing(candidate: Path) -> dict:
     if root.xpath('.//w:object | .//w:drawing | .//w:pict', namespaces=NS):
         reasons.append('Complex embedded or drawing objects require native pagination observation.')
     return {'toc_action': 'native_refresh_required' if reasons else 'safe_subset_eligible',
-            'reasons': reasons, 'scope': 'Eligibility only; existing materializer source and geometry gates still apply. No renderer called.'}
+            'reasons': reasons, 'toc_cache_states': cache_states,
+            'page_numbers_only_eligible': all(state == 'entry_cache_present' for state in cache_states),
+            'bootstrap_required': 'empty' in cache_states, 'scope': 'Eligibility only; existing materializer source and geometry gates still apply. No renderer called.'}
 
 
 def next_action(work_dir: Path) -> dict:
@@ -196,16 +290,102 @@ def resume_session(work_dir: Path) -> dict:
     return inspect_session(work_dir)
 
 
-def generate_candidate(work_dir: Path,operation_id: str) -> dict:
+def semantic_request_path(work: Path) -> Path:
+    return work/'application/semantic-review-request-only.json'
+
+
+def read_semantic_request(work: Path, config: dict, manifest: dict) -> dict:
+    path=semantic_request_path(work)
+    record=manifest.get('semantic_request_record')
+    if (manifest.get('semantic_request_only') is not True
+        or not isinstance(record,dict) or path.resolve()!=path
+        or str(path)!=record.get('path') or not path.is_file()
+        or sha256_file(path)!=record.get('sha256')):
+        raise ValueError('semantic request evidence missing or changed')
+    envelope=strict_json_read(path)
+    request=envelope.get('request') if isinstance(envelope,dict) else None
+    if (not isinstance(request,dict)
+        or envelope.get('protocol')!='thesis-semantic-request-only/v1'
+        or envelope.get('candidate_generated') is not False
+        or envelope.get('submission_ready') is not False
+        or envelope.get('code_fingerprint_sha256')!=config['code_sha256']
+        or request.get('run_id')!=config['run_id']
+        or request.get('case_id')!=(manifest.get('case_id') or 'standalone')
+        or request.get('protocol')!='native_semantic_content_review_v1'
+        or not isinstance(request.get('checks'),list)
+        or envelope.get('request_sha256')!=sha256_json(request)):
+        raise ValueError('semantic request has incorrect phase, identity, or content binding')
+    application=Path(manifest['application_input'])
+    spec=Path(manifest['format_spec_record']['path'])
+    original=manifest.get('inputs',{}).get('source',{}).get('path')
+    if (application.resolve()!=application or spec.resolve()!=spec
+        or work not in spec.parents
+        or (work not in application.parents and str(application)!=original)):
+        raise ValueError('semantic request staging path is unbound')
+    if (spec.stat().st_size!=manifest['format_spec_record']['bytes']
+        or sha256_file(spec)!=manifest['format_spec_record']['sha256']
+        or request['format_spec_sha256']!=manifest['format_spec_record']['sha256']
+        or sha256_file(application)!=request['source_sha256']):
+        raise ValueError('semantic request staged inputs changed')
+    return request
+
+
+def formatter_command(work: Path, config: dict, output: Path | None=None) -> list[str]:
+    receipt=strict_json_read(work/'review/requirements/merge-receipt.json')
+    command=[sys.executable,str(ROOT/'scripts/thesis_format.py'),config['requirements'],config['input']]
+    if output is not None:command.append(str(output))
+    command+=['--work-dir',str(work),'--llm-response',receipt['merged_response_path'],'--offline-review-draft']
+    if 'style_template' in config:command+=['--style-template',config['style_template']['path']]
+    if 'tex_overlay' in config:command+=['--tex-overlay',config['tex_overlay']['path']]
+    return command
+
+
+def prepare_semantic_review(work_dir: Path) -> dict:
+    work=Path(work_dir).resolve();status=inspect_session(work)
+    if status['next_action']!='prepare_semantic_review':return status
+    config=session_context(work)['config']
+    result=_invoke_pipeline(formatter_command(work,config)+['--prepare-semantic-review-only'])
+    atomic_json(work/'semantic-review-preflight-execution.json',
+                {'returncode':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
+    if result.returncode:
+        status['next_action']='blocked'
+        status['blocked_reasons'].append('semantic_request_preparation_failed')
+        return status
+    return inspect_session(work)
+
+
+def generate_candidate(work_dir: Path,operation_id: str,*,semantic_response: Path | None=None) -> dict:
     work=Path(work_dir).resolve();status=inspect_session(work)
     if status['next_action']!='generate_candidate':return status
     ctx=session_context(work);config=ctx['config'];campaign=Path(config['campaign'])
+    if 'style_template' in config:verify_template_binding(config['style_template'],ctx['manifest'])
+    if 'tex_overlay' in config:verify_overlay_binding(config['tex_overlay'],ctx['manifest'])
+    request=read_semantic_request(work,config,ctx['manifest'])
+    if request['checks']:
+        if semantic_response is None:
+            status['next_action']='semantic_review_response'
+            return status
+        from current_session_semantic_review import validate_current_session_semantic_review_response
+        try:
+            validate_current_session_semantic_review_response(
+                semantic_response,request,code_fingerprint_sha256=config['code_sha256'],
+                output_policy='review_draft')
+        except (ValueError,TypeError,KeyError,OSError) as exc:
+            status['next_action']='blocked'
+            status['blocked_reasons'].append('semantic_response_rejected:'+str(exc))
+            return status
+    elif semantic_response is not None:
+        status['next_action']='blocked'
+        status['blocked_reasons'].append('semantic_response_supplied_without_checks')
+        return status
+    output=work/'candidate/review.docx'
+    command=formatter_command(work,config,output)
+    if semantic_response is not None:
+        command+=['--current-session-semantic-review-response',str(semantic_response.resolve())]
     reservation=reserve_operation(campaign,config['run_id'],'candidate',operation_id)
     if not reservation['can_execute']:
         status['next_action']='blocked';status['blocked_reasons'].append('generation_not_reissued:'+reservation['status']);return status
-    output=work/'candidate/review.docx';output.parent.mkdir(exist_ok=True)
-    receipt=strict_json_read(work/'review/requirements/merge-receipt.json')
-    command=[sys.executable,str(ROOT/'scripts/thesis_format.py'),config['requirements'],config['input'],str(output),'--work-dir',str(work),'--llm-response',receipt['merged_response_path']]
+    output.parent.mkdir(exist_ok=True)
     try:
         result=_invoke_pipeline(command)
     except (OSError,subprocess.TimeoutExpired,KeyboardInterrupt) as exc:
@@ -218,13 +398,15 @@ def generate_candidate(work_dir: Path,operation_id: str) -> dict:
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
-    run=sub.add_parser('run');run.add_argument('requirements',type=Path);run.add_argument('input',type=Path);run.add_argument('--work-dir',type=Path,required=True);run.add_argument('--campaign',type=Path,required=True);run.add_argument('--author-task-id')
-    for command in ('status','next','resume','generate'):
+    run=sub.add_parser('run');run.add_argument('requirements',type=Path);run.add_argument('input',type=Path);run.add_argument('--work-dir',type=Path,required=True);run.add_argument('--campaign',type=Path,required=True);run.add_argument('--author-task-id');run.add_argument('--style-template',type=Path);run.add_argument('--source-evidence-contract',type=Path);run.add_argument('--tex-overlay',type=Path)
+    for command in ('status','next','resume','prepare-semantic-review','generate'):
         child=sub.add_parser(command);child.add_argument('--work-dir',type=Path,required=True)
-        if command=='generate':child.add_argument('--operation-id',required=True)
+        if command=='generate':
+            child.add_argument('--operation-id',required=True);child.add_argument('--semantic-response',type=Path)
     a=p.parse_args()
-    if a.command=='run':r=prepare_session(a.requirements,a.input,a.work_dir,a.campaign,author_task_id=a.author_task_id)
-    elif a.command=='generate':r=generate_candidate(a.work_dir,a.operation_id)
+    if a.command=='run':r=prepare_session(a.requirements,a.input,a.work_dir,a.campaign,author_task_id=a.author_task_id,style_template=a.style_template,source_evidence_contract=a.source_evidence_contract,tex_overlay=a.tex_overlay)
+    elif a.command=='prepare-semantic-review':r=prepare_semantic_review(a.work_dir)
+    elif a.command=='generate':r=generate_candidate(a.work_dir,a.operation_id,semantic_response=a.semantic_response)
     elif a.command=='next':r=next_action(a.work_dir)
     else:r=inspect_session(a.work_dir)
     print(strict_json_dumps(r,indent=2));return 1 if r['next_action']=='blocked' else 0

@@ -1011,13 +1011,38 @@ def expand_bibliography_commands(text: str, input_path: Path, labels: Dict[str, 
     return re.sub(r'\\nocite\{[^{}]+\}', '', text)
 
 
-def expand_inline_thebibliography(text: str, labels: Dict[str, LabelInfo]) -> str:
+def inline_numbering_is_standard(source: str) -> bool:
+    # No guessed numbering for external lists or locally redefined labels.
+    if re.search(r"\\(?:bibliography|addbibresource|printbibliography)\b", source):
+        return False
+    if re.search(r"\\(?:setcounter|addtocounter|stepcounter|refstepcounter|setlength|addtolength)\s*\{(?:\\?c@)?(?:enumiv|enumi)\}", source):
+        return False
+    if re.search(r"\\(?:def|let|renewcommand|newcommand|DeclareRobustCommand|renewenvironment|newenvironment)\*?\s*\{?\s*(?:\\(?:bibitem|@bibitem|@lbibitem|@biblabel|theenumiv)\b|thebibliography\b)", source):
+        return False
+    return True
+
+
+def expand_inline_thebibliography(text: str, labels: Dict[str, LabelInfo], *,
+                                  infer_standard_numbers: bool = False) -> str:
     pattern = re.compile(r'\\begin\{thebibliography\}\{[^{}]*\}(.*?)\\end\{thebibliography\}', re.S)
+    matches = list(pattern.finditer(text))
 
     def repl(match: re.Match[str]) -> str:
-        entries = parse_bibitem_entries(match.group(1))
+        body = match.group(1)
+        entries = parse_bibitem_entries(body)
         if not entries:
             return '\\section*{参考文献}'
+        if infer_standard_numbers and len(matches) == 1 and not re.search(r"\\item\b", body):
+            # Infer only the default LaTeX order, never override AUX or invent
+            # values for optional labels or an ambiguous/skipped entry.
+            signatures = list(re.finditer(r"\\bibitem\s*(\[[^\]]*\])?\s*\{([^{}]+)\}", body))
+            keys = [key for key, _ in entries]
+            if (signatures and all(m.group(1) is None for m in signatures)
+                    and keys == [m.group(2).strip() for m in signatures]
+                    and len(set(keys)) == len(keys)
+                    and not any(key in labels for key in keys)
+                    and not re.search(r"(?m)(?<!\\)%[^\n]*\\bibitem\b", body)):
+                labels.update({key: {'number': str(i), 'kind': 'bibitem'} for i, key in enumerate(keys, 1)})
         return bibliography_blocks(entries, labels)
 
     return pattern.sub(repl, text)
@@ -1407,6 +1432,7 @@ def main() -> None:
         details = '; '.join(f'{label} at lines {",".join(map(str, lines))}'
                             for label, lines in sorted(duplicates.items()))
         parser.error(f'duplicate LaTeX labels are not allowed: {details}')
+    standard_inline_numbers = inline_numbering_is_standard(text)
     source_labels = merge_label_metadata(
         infer_source_labels(text), infer_structural_source_labels(text)
     )
@@ -1432,7 +1458,7 @@ def main() -> None:
         text = re.sub(r'\\addbibresource(?:\[[^\]]*\])?\{[^{}]+\}', '', text)
     else:
         text = expand_bibliography_commands(text, input_path, labels)
-        text = expand_inline_thebibliography(text, labels)
+        text = expand_inline_thebibliography(text, labels, infer_standard_numbers=standard_inline_numbers)
         text = replace_cites(text, labels)
     text = replace_refs(text, labels)
     text = restore_opaque_regions(text, protected_regions)

@@ -10,6 +10,8 @@ import re
 import sys
 import tempfile
 import zipfile
+from fractions import Fraction
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +66,7 @@ from source_literal_binding import (
     compose_source_fragments,
     normalize_clause_literal,
 )
+from source_paper_spacing_contract import compile_source_paper_spacing
 from source_table_contract import (
     compile_source_table_contract,
     resolve_bound_requirement_docx,
@@ -90,6 +93,7 @@ from native_semantic_review import (
     run_native_semantic_review,
 )
 from current_session_semantic_review import (
+    build_semantic_review_request,
     CurrentSessionSemanticReviewError,
     validate_current_session_semantic_review_response,
 )
@@ -2520,16 +2524,45 @@ def audit_headers(docx_path: Path, roles: dict[str, Any], mappings: dict[str, An
     return findings
 
 
+def _paper_size_twips(size: Any) -> tuple[int, int] | None:
+    """An explicit width/height pair in mm, or the established A4 alias."""
+    if isinstance(size, str):
+        if size.upper() != "A4":
+            return None  # Preserve existing behavior for unmapped legacy names.
+        size = [210, 297]
+    if size is None:
+        return None
+    if not isinstance(size, list) or len(size) != 2 or any(
+        type(x) not in (int, float) or not isfinite(x) or not 0.009 <= x <= 558.8 for x in size
+    ):
+        raise ValueError("page size must be an explicit pair of finite width/height values in millimeters")
+    return tuple(int(Fraction(str(x)) * Fraction(7200, 127) + Fraction(1, 2)) for x in size)
+
+
+def _oriented_size(pair: tuple[int, int], orientation: str | None) -> tuple[int, int]:
+    w, h = pair
+    if (orientation == "landscape" and w < h) or (orientation == "portrait" and w > h):
+        return h, w
+    return w, h
+
+
 def apply_page(doc: Document, page: dict[str, Any]) -> None:
     margins = page.get("margins_pt", {})
+    size = _paper_size_twips(page.get("size"))
+    orientation = page.get("orientation")
+    explicit = _oriented_size(size, orientation) if size else None
     for section in doc.sections:
-        if page.get("size", "").upper() == "A4":
-            section.page_width, section.page_height = Mm(210), Mm(297)
-        if page.get("orientation") == "landscape":
-            section.orientation = WD_ORIENT.LANDSCAPE; section.page_width, section.page_height = section.page_height, section.page_width
-        elif page.get("orientation") == "portrait":
-            section.orientation = WD_ORIENT.PORTRAIT
-            if section.page_width > section.page_height: section.page_width, section.page_height = section.page_height, section.page_width
+        if explicit:
+            w, h = explicit
+            section.page_width, section.page_height = Twips(w), Twips(h)
+            section.orientation = WD_ORIENT.LANDSCAPE if w > h or orientation == "landscape" else WD_ORIENT.PORTRAIT
+            pg_size = section._sectPr.pgSz
+            pg_size.attrib.pop(qn("w:code"), None)
+        elif orientation in {"landscape", "portrait"}:
+            section.orientation = WD_ORIENT.LANDSCAPE if orientation == "landscape" else WD_ORIENT.PORTRAIT
+            w, h = section.page_width, section.page_height
+            if w is not None and h is not None and _oriented_size((w, h), orientation) != (w, h):
+                section.page_width, section.page_height = h, w
         for key, attr in (("top", "top_margin"), ("bottom", "bottom_margin"), ("left", "left_margin"),
                           ("right", "right_margin"), ("header", "header_distance"), ("footer", "footer_distance"), ("gutter", "gutter")):
             if key in margins: setattr(section, attr, Pt(float(margins[key])))
@@ -4321,7 +4354,12 @@ def audit_table_rules(doc: Document, table_spec: dict[str, Any],
             actual = actual_width(node)
             return ((expected == 0 and actual == 0)
                     or (expected > 0 and actual is not None and abs(actual - float(expected)) <= .01
-                        and node is not None and node.get(qn("w:val")) == "single"))
+                        and node is not None and node.get(qn("w:val")) == "single"
+                        and (table_spec.get("style") != "three_line" or (
+                            node.get(qn("w:color"), "").upper() == "000000"
+                            and all(node.get(qn(f"w:{key}")) is None
+                                    for key in ("themeColor", "themeShade", "themeTint"))
+                        ))))
         if table_spec.get("style") == "three_line":
             expected_sides = {
                 "top": explicit.get("top", table_spec.get("top_border_pt", 1.5)),
@@ -5573,11 +5611,15 @@ def _receipt_semantic_actuals(
     # properties.  A4 is recognized by its serialized portrait dimensions.
     if doc.sections:
         section = doc.sections[0]
-        width_pt = float(section.page_width.pt)
-        height_pt = float(section.page_height.pt)
-        short, long = sorted((width_pt, height_pt))
-        if abs(short - 595.276) <= 0.2 and abs(long - 841.89) <= 0.2:
-            put("page", "size", "A4")
+        page_spec = spec.get("page") or {}
+        declared_size = page_spec.get("size")
+        prescribed = _paper_size_twips(declared_size)
+        if prescribed and all(
+            item.page_width is not None and item.page_height is not None
+            and (item.page_width.twips, item.page_height.twips) == _oriented_size(prescribed, page_spec.get("orientation"))
+            for item in doc.sections
+        ):
+            put("page", "size", "A4" if isinstance(declared_size, str) else declared_size)
         for key, attr in (
             ("top", "top_margin"), ("bottom", "bottom_margin"),
             ("left", "left_margin"), ("right", "right_margin"),
@@ -6650,6 +6692,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--semantic-review-runner", choices=["exec", "gateway"], default="exec")
     p.add_argument("--semantic-review-bin")
     p.add_argument("--semantic-review-config", type=Path)
+    p.add_argument("--prepare-semantic-review-only", action="store_true")
     p.add_argument("--case-id", help="stable case identity bound into semantic-content review")
     args = p.parse_args(argv)
     if args.scoped_profile:
@@ -6667,6 +6710,19 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"status":result["status"], "output_sha256":result["output_sha256"],
                           "submission_ready":False}, ensure_ascii=False))
         return 0
+    if args.prepare_semantic_review_only:
+        stage = args.out_dir.resolve()
+        if (args.output_policy != "review_draft" or args.require_submission_ready
+                or args.current_session_semantic_review_response or args.semantic_review_runtime
+                or args.semantic_review_model or not args.pipeline_manifest
+                or args.output.resolve() != stage / "private-semantic-stage.docx" or stage.exists()):
+            p.error("semantic request preparation requires a fresh private review_draft stage without a reviewer")
+        manifest_for_stage = load_json(args.pipeline_manifest)
+        if (manifest_for_stage.get("output_policy") != "review_draft"
+                or manifest_for_stage.get("semantic_request_only") is not True
+                or args.pipeline_manifest.resolve().parent != stage.parent
+                or (args.manual_review_items and not args.manual_review_items.resolve().is_relative_to(stage.parent))):
+            p.error("semantic request preparation is not bound to its isolated parent workspace")
     if args.manual_review_items and not args.pipeline_manifest:
         p.error("--manual-review-items requires --pipeline-manifest")
     if args.obligation_scope_inventory and (
@@ -6749,6 +6805,8 @@ def main(argv: list[str]) -> int:
     source_clauses: list[dict[str, Any]] = []
     source_table_contract: dict[str, Any] = {"status": "not_applicable", "contract": None, "findings": []}
     source_table_contract_findings: list[dict[str, Any]] = []
+    paper_spacing_contract: dict[str, Any] = {"status":"not_applicable"}
+    paper_spacing_findings: list[dict[str, Any]] = []
     obligation_scope_inventory = None
     obligation_scope_inventory_sha256 = None
     if args.obligation_scope_inventory:
@@ -6988,6 +7046,31 @@ def main(argv: list[str]) -> int:
             )
             if effective_errors:
                 raise SystemExit("compiled source table contract is invalid:\n" + "\n".join(effective_errors))
+    if args.source_clauses and args.source_extraction_manifest:
+        try:
+            requirement_source, paper_source_binding = resolve_bound_requirement_docx(
+                args.source_extraction_manifest, args.source_clauses, args.format_spec,
+                pipeline_manifest_path=args.pipeline_manifest,
+            )
+            paper_spacing_contract = compile_source_paper_spacing(
+                requirement_source or args.input, source_clauses, spec, source_binding=paper_source_binding,
+            )
+        except (OSError, ValueError, TypeError, UnboundLocalError) as exc:
+            paper_spacing_contract = {"status":"blocked","reason":str(exc)}
+        if paper_spacing_contract.get("status") == "compiled_pending_execution":
+            effective_errors = load_and_validate(
+                spec,
+                Path(__file__).resolve().parents[1] / "schema" / "format-spec.schema.json",
+                allow_missing_required_metadata=args.output_policy == "review_draft",
+            )
+            if effective_errors:
+                raise SystemExit("compiled source paper and spacing contract is invalid:\n" + "\n".join(effective_errors))
+        if paper_spacing_contract.get("status") == "blocked":
+            paper_spacing_findings.append({
+                "role":"page", "property":"source_paper_spacing_contract",
+                "template_value":paper_spacing_contract, "required_value":"unambiguous exact source binding",
+                "reason":paper_spacing_contract.get("reason"),
+            })
     explicit_raw = load_json(args.style_map) if args.style_map else {}
     source_mappings = explicit_raw.get("mappings", explicit_raw)
     explicit = {role: value.get("style_name") if isinstance(value, dict) else value
@@ -7610,7 +7693,7 @@ def main(argv: list[str]) -> int:
         # never calculate page numbers from physical PDF offsets.
         from toc_style_contract import (bound_toc_style_rules, apply_toc_style_rules,
                                         bound_complex_toc_scope, audit_toc_style_rules,
-                                        bound_written_toc_color)
+                                        bound_written_toc_color, corroborate_written_toc_levels)
         # Cached-format appearance alone supplies no level-style authority.
         toc_style_contract = bound_toc_style_rules(args.official_template)
         # Never resolve a written/template authority conflict implicitly, even
@@ -7619,7 +7702,18 @@ def main(argv: list[str]) -> int:
         written_toc = bool(spec.get('roles', {}).get('toc')) or any(
             item.get('role') == 'toc' and bool(item.get('properties'))
             for item in spec.get('requirements', []) if isinstance(item, dict))
-        if written_toc and toc_style_contract['status'] == 'ready':
+        corroborated_toc = None
+        if written_toc and toc_style_contract['status'] == 'ready' and paper_spacing_contract.get('status') == 'compiled_pending_execution':
+            toc_role = spec.get('roles', {}).get('toc', {})
+            toc_reqs = [item.get('properties') for item in spec.get('requirements', [])
+                        if isinstance(item, dict) and item.get('role') == 'toc' and item.get('properties')]
+            if toc_reqs and all(props == toc_role for props in toc_reqs):
+                corroborated_toc = corroborate_written_toc_levels(
+                    doc, toc_style_contract, toc_role, source_clauses, requirement_source, paper_source_binding,
+                )
+        if corroborated_toc is not None:
+            toc_style_contract = corroborated_toc
+        elif written_toc and toc_style_contract['status'] == 'ready':
             toc_style_contract = copy.deepcopy(toc_style_contract)
             toc_style_contract['status'] = 'unhandled_preserved'
             toc_style_contract['rules'] = {}
@@ -7720,6 +7814,8 @@ def main(argv: list[str]) -> int:
     })
     if source_table_contract.get("status") != "not_applicable":
         write("source-table-contract.json", source_table_contract)
+    if paper_spacing_contract.get("status") != "not_applicable":
+        write("source-paper-spacing-contract.json", paper_spacing_contract)
     write("heading-pagination-receipts.json", {"schema_version": "1.0", "receipts": heading_pagination_receipts})
     write("execution-receipts.json", {"schema_version": "1.0", "receipts": execution_receipts})
     # Re-open the serialized file before validation to catch OOXML round-trip errors.
@@ -7742,6 +7838,7 @@ def main(argv: list[str]) -> int:
         },
     })
     findings.extend(source_table_contract_findings)
+    findings.extend(paper_spacing_findings)
     document_font_findings = audit_document_font(args.output, spec)
     findings.extend(document_font_findings)
     write("document-font-audit.json", {
@@ -7937,20 +8034,24 @@ def main(argv: list[str]) -> int:
         check, spec, effective_content_constraints, mappings,
     )
     semantic_review_complete = not semantic_checks
-    semantic_document_text_sha256 = hashlib.sha256(json.dumps(
-        [(item["check_id"], item["document_text"]) for item in semantic_checks],
-        ensure_ascii=False, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()
-    semantic_request = {
-        "schema_version": "1.0",
-        "protocol": "native_semantic_content_review_v1",
-        "case_id": args.case_id,
-        "run_id": spec.get("run_id"),
-        "source_sha256": hashlib.sha256(args.input.read_bytes()).hexdigest(),
-        "format_spec_sha256": hashlib.sha256(args.format_spec.read_bytes()).hexdigest(),
-        "document_text_sha256": semantic_document_text_sha256,
-        "checks": semantic_checks,
-    }
+    semantic_request = build_semantic_review_request(
+        semantic_checks, case_id=args.case_id, run_id=spec.get("run_id"),
+        source_path=args.input, format_spec_path=args.format_spec,
+    )
+    semantic_document_text_sha256 = semantic_request["document_text_sha256"]
+    if args.prepare_semantic_review_only:
+        staged_docx_sha256 = hashlib.sha256(args.output.read_bytes()).hexdigest()
+        args.output.unlink()
+        write("semantic-review-request-only.json", {
+            "protocol": "thesis-semantic-request-only/v1",
+            "request": semantic_request,
+            "request_sha256": sha256_json(semantic_request),
+            "staged_docx_sha256": staged_docx_sha256,
+            "code_fingerprint_sha256": manifest_for_stage["code_fingerprint"]["sha256"],
+            "submission_ready": False,
+            "candidate_generated": False,
+        })
+        return 0
     semantic_review: dict[str, Any] = {
         "schema_version": "1.0",
         "protocol": "native_semantic_content_review_v1",

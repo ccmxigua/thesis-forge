@@ -293,6 +293,9 @@ class PostprocessSectionPaginationTests(unittest.TestCase):
     def test_caption_display_map_uses_final_continued_figure_number(self):
         body = ET.Element(qn("w", "body"))
         caption = self._paragraph(text="续图3-5  多面板结果")
+        ppr = ET.Element(qn("w", "pPr"))
+        ET.SubElement(ppr, qn("w", "pStyle"), {qn("w", "val"): "ImageCaption"})
+        caption.insert(0, ppr)
         start = ET.Element(qn("w", "bookmarkStart"), {
             qn("w", "id"): "1", qn("w", "name"): "TJUFE_fig_panel",
         })
@@ -301,7 +304,7 @@ class PostprocessSectionPaginationTests(unittest.TestCase):
 
         displays = caption_xref_display_map(body, {"fig:panel": "TJUFE_fig_panel"})
 
-        self.assertEqual(displays, {"fig:panel": "图3.5"})
+        self.assertEqual(displays, {"fig:panel": "图3-5"})
 
     def test_citation_bookmarks_are_normalized_for_word_and_wps(self):
         document = ET.Element(qn("w", "document"))

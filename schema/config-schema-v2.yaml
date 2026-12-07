@@ -405,7 +405,7 @@ typography:
     value: 20
     unit: pt                          # 20pt，原 400 twips
   # 行距规则：exact/atLeast/auto（含义同上）
-  heading_line_rule: "atLeast"
+  heading_line_rule: "exact"
   # 脚注行距
   footnote_line_spacing:
     value: 15
@@ -476,7 +476,7 @@ figures_tables:
 equations:
   numbering: "chapter-seq"             # 按章编号：(1-1) / (1.1)
   # 编号显示格式
-  label_format: "（{chapter}-{seq}）"  # 例："（1-1）" / "(1.1)"
+  label_format: "（{chapter}.{seq}）"  # 例："（1-1）" / "(1.1)"
   # 等式块样式
   block_style: "EquationBlock"         # 取值来源：Word 内置样式名或自定义样式名
   # 编号字体

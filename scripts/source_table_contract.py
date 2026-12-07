@@ -387,8 +387,9 @@ def _official_template_caption_position(template_docx: Path) -> dict[str, Any]:
 
     This is a template-supplied default for a silent position property. It
     never guesses from general conventions: every caption-like sample must be
-    immediately adjacent to one table (ignoring blank paragraphs), and all
-    observed samples must agree on above/below.
+    adjacent to exactly one table, ignoring blank paragraphs and at most
+    one dedicated unit annotation before a following table. Every sample
+    must agree on above/below.
     """
     try:
         before = {"bytes": template_docx.stat().st_size, "sha256": sha256_file(template_docx)}
@@ -434,9 +435,19 @@ def _official_template_caption_position(template_docx: Path) -> dict[str, Any]:
         previous = next((records[pos] for pos in range(index - 1, -1, -1)
                          if records[pos].get("kind") != "paragraph"
                          or records[pos].get("text")), None)
-        following = next((records[pos] for pos in range(index + 1, len(records))
-                          if records[pos].get("kind") != "paragraph"
-                          or records[pos].get("text")), None)
+        following_nodes = (records[pos] for pos in range(index + 1, len(records))
+                           if records[pos].get("kind") != "paragraph"
+                           or records[pos].get("text"))
+        following = next(following_nodes, None)
+        unit_line = None
+        # A dedicated unit label (e.g. 单位：mm) is part of the table
+        # metadata, not unrelated prose or a second caption. Skip it only
+        # on the caption-above route, and preserve it in the evidence.
+        if (isinstance(following, dict) and following.get("kind") == "paragraph"
+                and re.fullmatch(r"单位\s*[:：]\s*(?:[\u3400-\u9fff]{1,5}|[A-Za-z0-9µμ°℃%％‰·×/²³^()\- ]{1,22})",
+                                 str(following.get("text") or ""))):
+            unit_line = following
+            following = next(following_nodes, None)
         neighbors = []
         is_continuation_caption = re.match(r"^续\s*表", str(record.get("text") or ""))
         if (not is_continuation_caption and isinstance(previous, dict)
@@ -448,6 +459,9 @@ def _official_template_caption_position(template_docx: Path) -> dict[str, Any]:
             "position": position,
             "table_body_child_index": table_record.get("body_child_index"),
             "table_index": table_record.get("table_index"),
+            **({"intervening_unit": {"text": unit_line["text"],
+                                      "body_child_index": unit_line["body_child_index"]}}
+               if position == "above" and unit_line is not None else {}),
         } for position, table_record in neighbors]
         caption_candidates.append({
             "caption_text": record.get("text"),
@@ -707,7 +721,23 @@ def compile_source_table_contract(
             findings.append({"code": "source_table_clause_compliance_record_missing",
                              "clause_id": cid})
             continue
-        if record.get("status") == "unsupported_backend":
+        # The clause text can be a narrow atom within a larger paragraph.
+        # Upgrade only the verified exact atom, never its typography/alignment siblings.
+        closed_uniform_rule = (
+            uniform_clause is not None and cid == uniform_clause.get("id")
+            and isinstance(uniform_clause.get("source_span"), dict)
+            and _norm(str(uniform_clause.get("text", ""))).strip("。；;")
+                == _norm(str(uniform_clause["source_span"].get("text", ""))).strip("。；;")
+            and re.fullmatch(
+                r"(?:表格|表)(?:应|须)?(?:用|采用|使用)三线表[，,]黑色单线[，,]线粗"
+                r"[0-9]+(?:\.[0-9]+)?(?:/[0-9]+(?:\.[0-9]+)?)?(?:磅|pt)",
+                _norm(str(uniform_clause.get("text", ""))).strip("。；;"), re.I,
+            ) is not None
+            and not record.get("requirement_ids")
+        )
+        if record.get("status") == "unsupported_backend" or (
+            record.get("status") == "input_provided_unverified" and closed_uniform_rule
+        ):
             record["status"] = "pending_execution"
             record["requirement_ids"] = list(dict.fromkeys(
                 [*record.get("requirement_ids", []), requirement_id]))

@@ -66,6 +66,16 @@ def issue_review(work_dir: Path,role: str,*,renew: bool=False) -> dict:
         prior=strict_json_read(_safe(root,index[role])/'task.json')
         if prior['binding']==binding:return prior
     sources=[('sources/requirements'+Path(ctx['config']['requirements']).suffix,Path(ctx['config']['requirements'])),('sources/input'+Path(ctx['config']['input']).suffix,Path(ctx['config']['input'])),('candidate/review.docx',Path(ctx['manifest']['output']))]
+    extras=[]
+    if role=='source_format':
+        from source_review_inventory import require_contract_for_external_tex_assets
+        require_contract_for_external_tex_assets(ctx)
+    if role=='source_format' and 'source_evidence' in ctx['config']:
+        from source_review_inventory import session_source_inventory
+        extra_rows, extra_data=session_source_inventory(work,ctx['config'],ctx['manifest'])
+        # Root source is already in sources/input.tex. Preserve all other
+        # files under authored relative paths; keep actual images as image_view.
+        extras=list(zip(extra_rows[1:],extra_data[1:],strict=True))
     if role=='visual':
         render_path=work/'render/render-binding.json'
         if not render_path.is_file():raise ValueError('visual review requires a bound render inventory')
@@ -104,6 +114,10 @@ def issue_review(work_dir: Path,role: str,*,renew: bool=False) -> dict:
     for relative,source in sources:
         target=directory/relative;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
         artifacts.append({'path':relative,'sha256':sha256_file(target),'kind':'image' if relative.startswith('pages/') else 'file'})
+    for row,(name,data) in extras:
+        target=_safe(directory,name);target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+        if sha256_file(target)!=row['sha256']:raise ValueError('cannot freeze the source evidence')
+        artifacts.append(row)
     task={'schema_version':'thesis-review-task/v1','task_id':task_id,'role':role,'binding':binding,
           'author_task_id':ctx['config']['author_task_id'],'artifacts':artifacts,'artifact_manifest_sha256':sha256_json(artifacts)}
     atomic_json(directory/'task.json',task);index[role]=task_id;atomic_json(index_path,index)

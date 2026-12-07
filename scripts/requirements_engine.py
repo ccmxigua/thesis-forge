@@ -1122,7 +1122,17 @@ def infer_role_from_context(clause: dict[str, Any], text: str) -> str | None:
     body styles.
     """
     before = " ".join(clause.get("context_before", [])[-2:])
-    after = " ".join(clause.get("context_after", [])[:2])
+    # For front-cover/title-page fragments, the next section's abstract
+    # heading must not bind the current typography to an abstract role.
+    # Keep same-section context and leave the other role fallbacks unchanged.
+    following = clause.get("context_after", [])[:2]
+    prior = clause.get("context_before", [])[-2:]
+    if any(re.fullmatch(r"\s*(?:[（(][一二三四五六七八九十百\d]+[）)]\s*)?(?:封面|外封面|扉页|内封面)\s*", p) for p in prior):
+        for i, fragment in enumerate(following):
+            if re.match(r"^\s*(?:[（(][一二三四五六七八九十百\d]+[）)]|第[一二三四五六七八九十百\d]+[章节篇部])\s*\S", fragment):
+                following = following[:i]
+                break
+    after = " ".join(following)
     source_full = clause.get("source_text_full", "")
     context = f"{before} {source_full} {after}"
     if re.match(r"^第?[一二三四五六七八九十\d]+章(?:\s|　|题目)", text):
@@ -1173,7 +1183,28 @@ def _non_page_text(text: str) -> str:
         re.I,
     )
     fragments = [p.strip() for p in re.split(r"[，,；;]+", text) if p.strip()]
-    return "，".join(fragment for fragment in fragments if not page_only.search(fragment))
+    # When a positional 页码 fragment explicitly owns the remainder of the
+    # sentence, bare font/size fragments are still page-number requirements.
+    # Do not let those fragments be relabelled as a nearby abstract or body.
+    # An explicit new paragraph/style subject ends the inheritance.
+    retained = []
+    in_page_number_style = False
+    for fragment in fragments:
+        if in_page_number_style and re.match(r"^(?:中文摘要|英文摘要|Abstract|正文|标题|图题|表题)", fragment, re.I) and not re.search(r"页码|罗马数字|阿拉伯数字|decimal", fragment, re.I):
+            in_page_number_style = False
+            retained.append(fragment)
+            continue
+        if page_only.search(fragment):
+            in_page_number_style = bool(re.search(r"^页码.{0,30}(?:底端|底部|顶端|顶部|页脚|页眉)", fragment))
+            continue
+        if in_page_number_style and re.match(
+            r"^(?:(?:采用|用|为)\s*)?(?:Times\s+New\s+Roman|宋体|黑体|楷体|小?[初一二三四五六七八]号|\d+(?:\.\d+)?\s*(?:pt|磅)|居中(?:书写|对齐)?|字体为)",
+            fragment, re.I,
+        ):
+            continue
+        in_page_number_style = False
+        retained.append(fragment)
+    return "，".join(retained)
 
 
 def _set_nested(out: dict[str, Any], path: tuple[str, ...], value: Any) -> None:

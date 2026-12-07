@@ -189,6 +189,65 @@ def bound_written_toc_color(doc, format_spec, color):
     return record
 
 
+def corroborate_written_toc_levels(doc, template_contract, written_properties,
+                                   clauses, requirements, source_binding):
+    """Keep template level rules only when exact written levels fully corroborate them."""
+    from source_table_contract import _bound_clause, _paragraphs
+    from toc_materializer import toc_depth_from_instruction
+    if template_contract.get('status') != 'ready' or source_binding.get('status') != 'verified':
+        return None
+    spacing = written_properties.get('paragraph', {}).get('line_spacing')
+    if not spacing or written_properties != {'paragraph': {'line_spacing': spacing}}:
+        return None
+    required = request_toc_refresh(doc, apply=False)
+    instructions = [r['instruction'] for r in required['refresh_requests'] if r['opcode'] == 'TOC']
+    ordinary = r'\s*TOC\s+(?:(?:\\o\s+"1-[1-9]"|\\[huz])\s*)+'
+    if (required['status'] != 'native_update_required' or len(instructions) != 1
+            or not re.fullmatch(ordinary, instructions[0], re.I)
+            or len(re.findall(r'\\o\b', instructions[0], re.I)) != 1):
+        return None
+    levels = {str(i) for i in range(1, toc_depth_from_instruction(instructions[0])+1)}
+    if levels != set(template_contract['rules']):
+        return None
+    source = Path(requirements).resolve(strict=True)
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    if source_binding.get("source_docx_sha256") != source_sha:
+        return None
+    texts, paragraphs = _paragraphs(source)
+    matches = {}
+    for clause in clauses:
+        text = str(clause.get('text') or '').strip()
+        match = LEVEL.match(text)
+        if match is None:
+            continue
+        level = str(int(match[1]) if match[1].isdigit() else NUMBERS[match[1]])
+        span = clause.get('source_span') or {}
+        if (level in matches or level not in levels or text != str(span.get('text','')).strip()
+                or not _bound_clause(clause, texts, paragraphs)[0]):
+            return None
+        try:
+            got = parse_toc_properties(text[match.end():])
+        except ValueError:
+            return None
+        if (got != template_contract['rules'][level]
+                or got.get('paragraph',{}).get('line_spacing') != spacing):
+            return None
+        matches[level] = {'clause_id':clause['id'], 'evidence_ids':clause['evidence_ids'],
+                          'source_span_sha256':span['source_sha256']}
+    if set(matches) != levels or source_sha != hashlib.sha256(source.read_bytes()).hexdigest():
+        return None
+    result=copy.deepcopy(template_contract)
+    result['written_corroboration']={'requirements_path':str(source),'requirements_sha256':source_sha,
+                                      'native_depth':len(levels), 'levels':matches}
+    return result
+
+
+def _check_written_corroboration(contract):
+    proof=contract.get('written_corroboration')
+    if proof and hashlib.sha256(Path(proof['requirements_path']).read_bytes()).hexdigest()!=proof['requirements_sha256']:
+        raise ValueError('written TOC source changed')
+
+
 def _style_level(style):
     levels={int(m[1])for value in (style.style_id,style.name)if(m:=re.fullmatch(r'(?:toc|目录)\s*([1-9])',value,re.I))}
     if len(levels)>1:raise ValueError('conflicting native TOC style identity')
@@ -275,6 +334,7 @@ def apply_toc_style_rules(doc,contract,*,scope_resolver,set_font,set_paragraph):
         report['status']=contract['status'];report['findings']=copy.deepcopy(contract['findings']);return report
     try:
         if hashlib.sha256(Path(contract['source_path']).read_bytes()).hexdigest()!=contract['source_sha256']:raise ValueError('TOC source hash changed')
+        _check_written_corroboration(contract)
         _check_formatting_protection(doc)
         preflight=request_toc_refresh(doc,apply=False)
         if preflight['status']!='native_update_required':raise ValueError('TOC field boundary is absent or unhandled')
@@ -410,6 +470,7 @@ def apply_toc_style_rules(doc,contract,*,scope_resolver,set_font,set_paragraph):
                          'identity_binding':identities[level]}
                         for level,original,clone in plans]
         if hashlib.sha256(Path(contract['source_path']).read_bytes()).hexdigest()!=contract['source_sha256']:raise ValueError('TOC source changed before style commit')
+        _check_written_corroboration(contract)
         for snapshot in auxiliary:doc.styles.element.append(snapshot)
         for cid,node in rebased.items():
             original=styles_by_id[cid].element;original.getparent().replace(original,node)

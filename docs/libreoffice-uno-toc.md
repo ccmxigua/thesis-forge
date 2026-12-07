@@ -100,3 +100,16 @@ Pure tests: `python -B -m unittest discover -s tests -p test_uno_toc_backend.py 
 They block Office subprocesses and replay the already verified PDF.
 `tests/fixtures/uno-toc/ORIGIN.json` binds the immutable prior synthetic input/PDF;
 `prior-native.json` is the earlier raw update log, not a new execution.
+
+## Separate optional PDF-cache mode for mixed folios
+
+The existing PDF-cache CLI accepts `--observed-folios` for a source-bound
+empty-TOC review draft with a visible, isolated centered PAGE footer. It uses
+the actual rendered Arabic or Roman footer text at every unique outline
+destination, not physical PDF indices. It repeats rendering after inserting
+the editable rows, requires convergence, and audits the visible TOC rows,
+their link destinations, and DOCX caches before writing a new output.
+A blank or ambiguous footer, unfamiliar numeral format, an extra rendered
+TOC heading, or a destination mismatch holds the operation. This flag does
+not select the UNO backend, change default pagination behavior, or grant
+Word/WPS native or submission approval.

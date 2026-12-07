@@ -461,7 +461,7 @@ def _pageref_field_elements(instruction: str, cached: str) -> list[etree._Elemen
     return list(container)
 
 
-def _make_entry_paragraph(style_id: str, heading: TocHeading, page: int,
+def _make_entry_paragraph(style_id: str, heading: TocHeading, page: int | str,
                           tab_position_twips: int) -> etree._Element:
     paragraph = etree.Element(W + "p")
     ppr = etree.SubElement(paragraph, W + "pPr")
@@ -487,11 +487,20 @@ def _make_entry_paragraph(style_id: str, heading: TocHeading, page: int,
     return paragraph
 
 
+def _valid_printed_folio(value: str) -> bool:
+    if re.fullmatch(r"[1-9][0-9]{0,5}", value):
+        return True
+    return bool(value and re.fullmatch(
+        r"M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})", value.upper()
+    ) and (value.isupper() or value.islower()))
+
+
 def materialize_docx(
     baseline_docx: Path,
     output_docx: Path,
     headings: list[dict[str, Any]],
-    page_cache: dict[str, int],
+    page_cache: dict[str, int | str],
+    *, allow_printed_labels: bool = False,
 ) -> list[TocHeading]:
     with ZipFile(baseline_docx) as archive:
         members = {name: archive.read(name) for name in archive.namelist()}
@@ -519,7 +528,9 @@ def materialize_docx(
             # Initial renderer pass: retain an empty TOC field so the renderer
             # can paginate without fabricated page values.
             continue
-        if not isinstance(page, int) or page < 1:
+        valid_decimal = type(page) is int and page >= 1
+        valid_printed = allow_printed_labels and isinstance(page, str) and _valid_printed_folio(page)
+        if not (valid_decimal or valid_printed):
             raise ValueError(f"invalid rendered page value for {item.title!r}: {page!r}")
         entry = _make_entry_paragraph(style_ids[item.level], item, page, tab_position)
         body.insert(insert_at, entry)
@@ -669,9 +680,177 @@ def audit_visible_toc_rows(
         document.close()
 
 
+def _observed_footer_line(page, physical_index: int) -> tuple[str, float, float]:
+    import fitz
+    band = fitz.Rect(0, .91 * page.rect.height, page.rect.width, page.rect.height)
+    lines = [line for block in page.get_text("dict", clip=band)["blocks"]
+             if block["type"] == 0 for line in block["lines"]]
+    if len(lines) != 1:
+        raise ValueError(f"want one visible footer label on physical page {physical_index}")
+    line = lines[0]
+    label = "".join(span["text"] for span in line["spans"]).strip()
+    x0, y0, x1, y1 = line["bbox"]
+    return label, (x0 + x1) / 2, y1
+
+
+def observed_printed_pages(pdf_path: Path, headings: list[TocHeading]) -> dict[str, str]:
+    """Bind source-selected outline targets to their rendered footer, not page indices."""
+    import fitz
+    physical = rendered_page_map(pdf_path, headings)
+    observed = {}
+    with fitz.open(pdf_path) as doc:
+        for bookmark, index in physical.items():
+            if not 1 <= index <= len(doc):
+                raise ValueError("outline destination is outside the PDF")
+            page = doc[index - 1]
+            label, x, _ = _observed_footer_line(page, index)
+            if not _valid_printed_folio(label) or abs(x - page.rect.width / 2) > .12 * page.rect.width:
+                raise ValueError(f"not an isolated centered page label on physical page {index}")
+            observed[bookmark] = label
+    return observed
+
+
+def _mark_footer_page_fields(root: etree._Element, marker: str) -> int:
+    """Tag plain simple/complex PAGE fields, never literal content."""
+    def is_page(code: str) -> bool:
+        return bool(re.fullmatch(r"\s*PAGE(?:\s+\\\*\s+(?:ROMAN|ARABIC|MERGEFORMAT))*\s*", code, re.I))
+
+    def replace(paragraph, siblings, styled_run):
+        run = etree.Element(W + "r")
+        if styled_run is not None:
+            style = styled_run.find(W + "rPr")
+            if style is not None:
+                run.append(etree.fromstring(etree.tostring(style)))
+        etree.SubElement(run, W + "t").text = marker
+        paragraph.insert(paragraph.index(siblings[0]), run)
+        for child in siblings:
+            paragraph.remove(child)
+
+    count = 0
+    for paragraph in root.findall(W + "p"):
+        children = list(paragraph)
+        for child in children:
+            if child.tag == W + "fldSimple" and is_page(child.get(W + "instr", "")):
+                replace(paragraph, [child], child.find(W + "r"))
+                count += 1
+        children = list(paragraph)
+        start, separator = None, None
+        for i, child in enumerate(children):
+            if child.tag != W + "r":
+                start, separator = None, None
+                continue
+            parts = [node for node in child if node.tag != W + "rPr"]
+            kind = parts[0].get(W + "fldCharType") if len(parts) == 1 and parts[0].tag == W + "fldChar" else None
+            if kind == "begin":
+                start, separator = (i if start is None else None), None
+            elif kind == "separate" and start is not None and separator is None:
+                separator = i
+            elif kind == "end" and start is not None and separator is not None:
+                instructions = children[start+1:separator]
+                result = children[separator+1:i]
+                line = [part for run in instructions for part in run if part.tag != W + "rPr"]
+                if (all(part.tag == W + "instrText" for part in line)
+                        and all(part.tag in {W + "rPr", W + "t"} for run in result for part in run)
+                        and is_page("".join(part.text or "" for part in line))):
+                    replace(paragraph, children[start:i+1], result[0] if result else child)
+                    count += 1
+                start, separator = None, None
+            elif kind is not None or any(node.tag == W + "fldChar" for node in parts):
+                start, separator = None, None
+    return count
+
+
+def prove_observed_footer_origin(candidate: Path, pdf_path: Path, headings: list[TocHeading],
+                                 work_dir: Path, timeout: int) -> dict[str, Any]:
+    """Counterfactual render proves the displayed folios came from PAGE fields.
+
+    With unchanged pagination and matching outline destinations, the sole
+    footer line must change to the marker in the diagnostic copy. The real
+    candidate and its published PDF remain untouched.
+    """
+    import fitz
+
+    work_dir.mkdir()
+    marker = "QZP" + sha256(candidate)[:8].upper() + "Z"
+    probe_docx = work_dir / "probe.docx"
+    fields = 0
+    with ZipFile(candidate) as source, ZipFile(probe_docx, "x") as probe:
+        for info in source.infolist():
+            payload = source.read(info)
+            if re.fullmatch(r"word/footer[0-9]+\.xml", info.filename):
+                root = etree.fromstring(payload)
+                count = _mark_footer_page_fields(root, marker)
+                if count:
+                    payload = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
+                    fields += count
+            probe.writestr(info, payload)
+    if not fields:
+        raise ValueError("no supported footer PAGE field to verify")
+    render = render_pdf(probe_docx, work_dir / "probe.pdf", work_dir / "render.json",
+                        work_dir / "lo-user-profile", timeout=timeout)
+    probe_pdf = Path(render["pdf"])
+    original_pages = rendered_page_map(pdf_path, headings)
+    if rendered_page_map(probe_pdf, headings) != original_pages:
+        raise ValueError("footer PAGE provenance probe changed TOC destinations")
+    with fitz.open(pdf_path) as original, fitz.open(probe_pdf) as diagnostic:
+        if len(original) != len(diagnostic):
+            raise ValueError("footer PAGE provenance probe changed page count")
+        for index in sorted(set(original_pages.values())):
+            real = original[index - 1]
+            marked = diagnostic[index - 1]
+            _, x, baseline = _observed_footer_line(real, index)
+            observed, marked_x, marked_baseline = _observed_footer_line(marked, index)
+            if (real.rect != marked.rect or observed != marker
+                    or abs(marked_x - marked.rect.width / 2) > .12 * marked.rect.width
+                    or abs(x - marked_x) > 4 or abs(baseline - marked_baseline) > 4):
+                raise ValueError(f"visible folio on physical page {index} is not verified as a PAGE footer field")
+    return {"passed": True, "verified_target_pages": len(set(original_pages.values())),
+            "method": "matched source-bound PDF destinations after marking only footer PAGE fields"}
+
+
+def audit_printed_toc_rows(pdf_path: Path, headings: list[TocHeading], expected: dict[str, str]) -> list[dict]:
+    """Verify every visible row and its same-rectangle clickable destination."""
+    import fitz
+    physical = rendered_page_map(pdf_path, headings)
+    normalize = lambda s: re.sub(r"\s+", "", normalized_title(s))
+    targets = {normalize(item.title): item for item in headings}
+    if len(targets) != len(headings):
+        raise ValueError("ambiguous normalized source heading")
+    result = []
+    extras = []
+    with fitz.open(pdf_path) as doc:
+        for page in doc:
+            for block in page.get_text("dict")["blocks"]:
+                if block["type"] != 0:
+                    continue
+                for line in block["lines"]:
+                    text = normalize("".join(span["text"] for span in line["spans"]))
+                    m = re.fullmatch(r"(.+?)[.·…]{3,}([A-Za-z]+|[0-9]+)", text)
+                    if not m:
+                        continue
+                    if m[1] not in targets:
+                        extras.append((page.number + 1, m[1]))
+                        continue
+                    item = targets[m[1]]
+                    y0, y1 = line["bbox"][1], line["bbox"][3]
+                    linked = [lnk for lnk in page.get_links()
+                              if lnk["from"].y0 < y1 and lnk["from"].y1 > y0]
+                    if m[2] != expected[item.bookmark] or len(linked) != 1 or linked[0].get("page", -1) + 1 != physical[item.bookmark]:
+                        raise ValueError(f"TOC row printed label or PDF link destination mismatch: {item.title}")
+                    result.append({"title": item.title, "page_value": m[2], "page": page.number + 1,
+                                   "y": y0, "destination_physical_page": physical[item.bookmark]})
+        toc_pages = {row["page"] for row in result}
+        if any(page in toc_pages for page, _ in extras):
+            raise ValueError("rendered TOC includes an unregistered heading")
+        if [row["title"] for row in sorted(result, key=lambda row: (row["page"], row["y"]))] != [item.title for item in headings]:
+            raise ValueError("rendered printed-label TOC rows are missing, duplicated or reordered")
+    return result
+
+
 def audit_materialized_toc(
     docx_path: Path, pdf_path: Path, headings: list[TocHeading],
-    expected_pages: dict[str, int],
+    expected_pages: dict[str, int | str],
+    *, printed_labels: bool = False,
 ) -> dict[str, Any]:
     with ZipFile(docx_path) as archive:
         document_root = etree.fromstring(archive.read("word/document.xml"))
@@ -729,7 +908,7 @@ def audit_materialized_toc(
                 break
             cached_text += "".join(run.xpath(".//w:t/text()", namespaces=NS))
         try:
-            cached_page = int(cached_text.strip())
+            cached_page = cached_text.strip() if printed_labels else int(cached_text.strip())
         except ValueError as exc:
             raise ValueError(f"TOC row has an invalid cached page value: {title!r}: {cached_text!r}") from exc
         entries.append({"title": title, "level": int(match.group(1)) - 1,
@@ -738,10 +917,11 @@ def audit_materialized_toc(
                  "cached_page": expected_pages[item.bookmark]} for item in headings]
     if entries != expected:
         raise ValueError("final TOC rows/order/depth/cached page values differ from source and rendered PDF")
-    actual_pages = rendered_page_map(pdf_path, headings)
+    actual_pages = observed_printed_pages(pdf_path, headings) if printed_labels else rendered_page_map(pdf_path, headings)
     if actual_pages != expected_pages:
         raise ValueError("final PDF outline pagination differs from the page map used for the TOC cache")
-    visible_rows = audit_visible_toc_rows(pdf_path, headings, expected_pages)
+    visible_rows = (audit_printed_toc_rows(pdf_path, headings, expected_pages) if printed_labels
+                    else audit_visible_toc_rows(pdf_path, headings, expected_pages))
     return {"status": "passed", "entry_count": len(entries), "entries": entries,
             "dynamic_toc_instruction": instruction, "rendered_pdf_outline_matches": True,
             "visible_pdf_rows": visible_rows, "field_refresh_claimed": False}
@@ -754,7 +934,7 @@ def _write_json(path: Path, payload: Any) -> None:
 
 def materialize(
     source_docx: Path, baseline_docx: Path, output_docx: Path, work_dir: Path,
-    *, max_iterations: int = 8, timeout: int = 900,
+    *, max_iterations: int = 8, timeout: int = 900, printed_labels: bool = False,
 ) -> dict[str, Any]:
     if max_iterations < 2:
         raise ValueError("at least two render iterations are required to verify cache convergence")
@@ -774,26 +954,34 @@ def materialize(
     toc_depth = toc_depth_from_instruction(toc_fields[0][1])
     with ZipFile(baseline_docx) as archive:
         baseline_members = {name: archive.read(name) for name in archive.namelist()}
-    page_numbering = _effective_page_numbering(baseline_root, baseline_members)
+    if printed_labels:
+        if any(fmt not in {"decimal", "upperRoman", "lowerRoman"} for fmt in
+               baseline_root.xpath(".//w:sectPr/w:pgNumType/@w:fmt", namespaces=NS)):
+            raise ValueError("unhandled printed-folio format")
+        page_numbering = {"mode": "observed_printed_footer", "physical_equals_display": False}
+    else:
+        page_numbering = _effective_page_numbering(baseline_root, baseline_members)
     manual_before = _manual_review_snapshot(baseline_root, baseline_styles)
     headings = extract_source_headings(source_docx, toc_depth)
     # Validate that output styles can represent every selected source level.
     _toc_style_ids(baseline_styles, toc_depth)
-    cache: dict[str, int] = {}
+    cache: dict[str, int | str] = {}
     iteration_reports: list[dict[str, Any]] = []
     converged = False
     final_pdf: Path | None = None
+    final_candidate: Path | None = None
     final_items: list[TocHeading] = []
     for iteration in range(1, max_iterations + 1):
         iteration_dir = work_dir / f"iteration-{iteration:02d}"
         iteration_dir.mkdir()
         candidate = iteration_dir / "candidate.docx"
-        final_items = materialize_docx(baseline_docx, candidate, headings, cache)
+        final_items = (materialize_docx(baseline_docx, candidate, headings, cache, allow_printed_labels=True)
+                       if printed_labels else materialize_docx(baseline_docx, candidate, headings, cache))
         log = iteration_dir / "libreoffice-render.json"
         profile = iteration_dir / "lo-user-profile"
         render = render_pdf(candidate, iteration_dir / "candidate.pdf", log, profile, timeout=timeout)
         pdf = Path(render["pdf"])
-        actual = rendered_page_map(pdf, final_items)
+        actual = observed_printed_pages(pdf, final_items) if printed_labels else rendered_page_map(pdf, final_items)
         iteration_reports.append({
             "iteration": iteration, "input_cached_pages": dict(cache),
             "rendered_pages": dict(actual), "render": render,
@@ -803,25 +991,35 @@ def materialize(
         if cache and cache == actual:
             converged = True
             final_pdf = pdf
-            output_docx.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(candidate, output_docx)
+            final_candidate = candidate
             break
         cache = actual
-    if not converged or final_pdf is None:
+    if not converged or final_pdf is None or final_candidate is None:
         raise RuntimeError(
             f"TOC page cache did not converge in {max_iterations} actual PDF renders; "
             "no final artifact was accepted"
         )
     if sha256(source_docx) != source_hash or sha256(baseline_docx) != baseline_hash:
         raise RuntimeError("immutable source or baseline review-draft bytes changed during materialization")
-    with ZipFile(output_docx) as archive:
+    with ZipFile(final_candidate) as archive:
         final_root = etree.fromstring(archive.read("word/document.xml"))
         final_styles = etree.fromstring(archive.read("word/styles.xml"))
     manual_after = _manual_review_snapshot(final_root, final_styles)
     if manual_before != manual_after:
         raise RuntimeError("materialization changed manual-review marker paragraphs")
-    final_pages = rendered_page_map(final_pdf, final_items)
-    independent_audit = audit_materialized_toc(output_docx, final_pdf, final_items, final_pages)
+    physical_pages = rendered_page_map(final_pdf, final_items)
+    final_pages = observed_printed_pages(final_pdf, final_items) if printed_labels else physical_pages
+    independent_audit = (audit_materialized_toc(final_candidate, final_pdf, final_items, final_pages, printed_labels=True)
+                        if printed_labels else audit_materialized_toc(final_candidate, final_pdf, final_items, final_pages))
+    if printed_labels:
+        independent_audit["observed_footer_origin"] = prove_observed_footer_origin(
+            final_candidate, final_pdf, final_items, work_dir / "footer-provenance", timeout)
+    output_docx.parent.mkdir(parents=True, exist_ok=True)
+    if printed_labels:
+        with output_docx.open("xb") as dst, final_candidate.open("rb") as src:
+            shutil.copyfileobj(src, dst)
+    else:
+        shutil.copyfile(final_candidate, output_docx)
     report = {
         "schema_version": "1.0", "protocol": "source_bound_pdf_outline_toc_cache_v1",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -837,9 +1035,9 @@ def materialize(
         "pagination_semantics": page_numbering,
         "final_heading_page_map": [
             {"title": item.title, "outline_level": item.level + 1,
-             "physical_pdf_page": final_pages[item.bookmark],
+             "physical_pdf_page": physical_pages[item.bookmark],
              "display_page": final_pages[item.bookmark],
-             "page_number_basis": "continuous_default_decimal"}
+             "page_number_basis": "observed_printed_footer" if printed_labels else "continuous_default_decimal"}
             for item in final_items
         ],
         "field_update": {"actual_word_or_libreoffice_field_refresh": False,
@@ -868,6 +1066,7 @@ def main(argv=None) -> int:
     parser.add_argument("--baseline-sha256")
     parser.add_argument("--work-dir", type=Path, required=True,
                         help="new directory for all PDF renders, LO profiles, logs, and report")
+    parser.add_argument("--observed-folios", action="store_true", help="bind Roman/Arabic labels to real rendered footers")
     parser.add_argument("--max-iterations", type=int, default=8)
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args(argv)
@@ -876,7 +1075,7 @@ def main(argv=None) -> int:
             parser.error("pdf-cache requires output_docx")
         if args.runtime_profile or args.source_sha256 or args.baseline_sha256:
             parser.error("UNO identity flags require --backend libreoffice-uno")
-    elif args.output_docx is not None or not all((args.runtime_profile, args.source_sha256, args.baseline_sha256)):
+    elif args.observed_folios or args.output_docx is not None or not all((args.runtime_profile, args.source_sha256, args.baseline_sha256)):
         parser.error("libreoffice-uno needs runtime profile and both SHA256 values, and accepts no output_docx")
     try:
         if args.backend == "libreoffice-uno":
@@ -885,9 +1084,11 @@ def main(argv=None) -> int:
                             profile=args.runtime_profile, source_sha256=args.source_sha256,
                             baseline_sha256=args.baseline_sha256, timeout=args.timeout)
         else:
+            options = {"max_iterations": args.max_iterations, "timeout": args.timeout}
+            if args.observed_folios:
+                options["printed_labels"] = True
             report = materialize(args.source_docx.resolve(), args.baseline_review_draft.resolve(),
-                             args.output_docx.resolve(), args.work_dir.resolve(),
-                             max_iterations=args.max_iterations, timeout=args.timeout)
+                                 args.output_docx.resolve(), args.work_dir.resolve(), **options)
     except Exception as exc:
         print(f"TOC materialization blocked: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

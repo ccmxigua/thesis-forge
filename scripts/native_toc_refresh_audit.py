@@ -185,6 +185,41 @@ def page_rows(body, parsed, toc):
     return output
 
 
+def table_cell_entries(body, parsed, toc):
+    """Identify table-cell destinations consumed by a single exact TOC envelope."""
+    from collections import Counter
+    order = {node: n for n, node in enumerate(body.iter())}
+    require(toc["separator"] is not None, "toc_field_scope_unresolved")
+    lower, upper = order[toc["separator"]], order[toc["end"]]
+    marks = {}
+    for mark in body.iter(W + "bookmarkStart"):
+        marks.setdefault(mark.get(W + "name"), []).append(mark)
+    # A native refresh can serialize links as nested fields or w:hyperlink.
+    # Combine references by row and anchor so a matching PAGEREF isn't counted twice.
+    row_targets = set()
+    for node in body.iter(W + "hyperlink"):
+        anchor = node.get(W + "anchor")
+        if anchor and lower < order[node] < upper:
+            row_targets.add((ancestor(node, "p"), anchor))
+    for field in parsed:
+        if lower < order[field["begin"]] < order[field["end"]] < upper:
+            for pattern in (PAGEREF, HYPERLINK):
+                match = pattern.fullmatch(field["code"])
+                if match:
+                    row_targets.add((ancestor(field["begin"], "p"), next(x for x in match.groups() if x is not None)))
+    table_targets = Counter()
+    for _, anchor in row_targets:
+        targets = marks.get(anchor, [])
+        require(len(targets) == 1, "bookmark_target_unresolved")
+        target = targets[0]
+        if ancestor(target, "tc") is not None:
+            paragraph = ancestor(target, "p")
+            require(paragraph is not None, "bookmark_target_unresolved")
+            # Position disambiguates two different cells with equal displayed labels.
+            table_targets[(paragraph.getroottree().getpath(paragraph), title_property_key(paragraph))] += 1
+    return table_targets
+
+
 def drop_caret(root):
     starts = [n for n in root.iter(W + "bookmarkStart") if n.get(W + "name") == "_GoBack"]
     require(len(starts) <= 1, "caret_bookmark_unresolved")
@@ -279,6 +314,12 @@ def audit_pair(before, after, evidence):
                 parsed.append((body, tree, scopes))
             require(preambles[0] == preambles[1], "toc_preamble_changed")
             if action == "entire_table":
+                for idx in range(len(contracts)):
+                    [old, new] = [table_cell_entries(body, tree, scopes[idx])
+                                  for body, tree, scopes in parsed]
+                    delta = new - old
+                    require(not delta, "toc_table_cell_target_added",
+                            [text for (_, text) in sorted(delta)])
                 result["status"] = "title_preserved_only"
                 return result
             require(len(contracts) == 1, "page_only_scope_unresolved")

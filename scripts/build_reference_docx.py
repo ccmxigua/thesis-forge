@@ -305,9 +305,15 @@ def _patch_style_specs(style_specs: list[tuple], config: dict) -> None:
         if style_id == 'FootnoteText':
             spacing_key = 'footnote_line_spacing'
             rule_key = 'footnote_line_rule'
+        elif style_id in {'Heading1', 'Heading2', 'Heading3'}:
+            spacing_key, rule_key = 'heading_line_spacing', 'heading_line_rule'
+        elif style_id in body_style_ids:
+            spacing_key, rule_key = 'body_line_spacing', 'body_line_rule'
         else:
-            spacing_key = 'heading_line_spacing' if style_id in {'Heading1', 'Heading2', 'Heading3'} else 'body_line_spacing'
-            rule_key = 'heading_line_rule' if spacing_key.startswith('heading') else 'body_line_rule'
+            # Specialized layout owns its geometry. A body setting cannot
+            # collapse TOC 1.5x, make cover spacing fixed, or clip a tall
+            # editable equation by replacing its at-least line box.
+            continue
         spacing = typography.get(spacing_key) or {}
         if spacing.get('value') is not None:
             p_spec['line'] = int(round(float(spacing['value']) * 20))

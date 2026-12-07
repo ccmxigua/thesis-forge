@@ -197,6 +197,34 @@ class NativeTocAuditTests(unittest.TestCase):
         docfile(self.after, page="III", changed_settings=True)
         self.assertEqual(self.audit()["finding"], "settings_changed_beyond_edit_metadata")
 
+    def test_full_refresh_blocks_new_target_inside_table_for_both_link_encodings(self):
+        for handling in ("nested_field", "hyperlink_element"):
+            with self.subTest(handling=handling):
+                docfile(self.after, page="III")
+                d = Document(self.after)
+                gallery = d.element.body.find(qn("w:sdt"))
+                row = gallery.find(qn("w:sdtContent"))[-1]
+                tc = d.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+                tc.text = "Sample chapter"
+                tc._p.insert(0, node("bookmarkStart", name="_CellHeading", id="85"))
+                tc._p.append(node("bookmarkEnd", id="85"))
+                for n in row.iter(qn("w:instrText")):
+                    n.text = n.text.replace("_TocExample", "_CellHeading")
+                if handling == "hyperlink_element":
+                    # Rebuild row with the alternate native w:hyperlink + PAGEREF layout.
+                    op = d.add_paragraph()
+                    hyperlink = node("hyperlink", anchor="_CellHeading")
+                    hyperlink.append(op.add_run("Sample chapter")._r)
+                    op._p.append(hyperlink)
+                    field(op, " PAGEREF _CellHeading \\h ", "III")
+                    op.add_run()._r.append(node("fldChar", fldCharType="end"))
+                    row.getparent().replace(row, op._p)
+                d.save(self.after)
+                report = self.audit(receipt(self.before, self.after, "entire_table"))
+                self.assertEqual(report["status"], "review_required")
+                self.assertEqual(report["finding"], "toc_table_cell_target_added")
+                self.assertEqual(report["details"], ["Sample chapter"])
+
     def test_cached_number_and_actual_footer_are_distinct(self):
         docfile(self.after, page="III")
         observed = receipt(self.before, self.after)

@@ -925,11 +925,18 @@ def caption_xref_display_map(body: ET.Element, bookmark_map: dict[str, str]) -> 
     by_bookmark = {bookmark: label for label, bookmark in bookmark_map.items()}
     displays: dict[str, str] = {}
     for p in body.findall('.//' + qn('w', 'p')):
-        caption = paragraph_text(p).strip()
-        match = re.match(r'^(?:续)?([图表])\s*([A-Za-z0-9]+)[.\-－]([0-9]+)', caption)
-        if not match:
+        style = paragraph_style(p)
+        expected_kind = {'ImageCaption': '图', 'TableCaption': '表'}.get(style)
+        if expected_kind is None:
             continue
-        shown = f'{match.group(1)}{match.group(2)}.{match.group(3)}'
+        caption = paragraph_text(p).strip()
+        match = re.match(
+            r'^(?:续)?([图表])\s*((?:[A-Za-z0-9]+[.\-－]\d+|[A-Z]\d+))(?=\s|$)',
+            caption,
+        )
+        if not match or match.group(1) != expected_kind:
+            continue
+        shown = f'{match.group(1)}{match.group(2)}'
         for bookmark in p.findall('.//' + qn('w', 'bookmarkStart')):
             label = by_bookmark.get(bookmark.get(qn('w', 'name'), ''))
             if label:
@@ -959,6 +966,26 @@ def rebuild_heading_with_tab(p: ET.Element, prefix: str, title: str) -> None:
 
 def normalize_heading_separator(p: ET.Element, style: str | None, text: str) -> str:
     match = None
+    if style == 'Heading1':
+        match = re.match(r'^(第\d+章)([ 　]+)(?=\S)', text)
+        if match and match.group(2) != '  ':
+            # Preserve equation nodes, fields, bookmarks and title styling:
+            # only replace the exact separator across the existing text runs.
+            nodes = p.findall('.//' + qn('w', 't'))
+            values = [n.text or '' for n in nodes]
+            if ''.join(values).lstrip() == text:
+                base = len(''.join(values)) - len(''.join(values).lstrip())
+                start, end = base + match.start(2), base + match.end(2)
+                offset = 0
+                for node, value in zip(nodes, values):
+                    stop = offset + len(value)
+                    if offset < end and stop > start:
+                        left, right = max(0,start-offset), min(len(value),end-offset)
+                        node.text = value[:left] + ('  ' if offset <= start < stop else '') + value[right:]
+                        node.set(f'{{{XML_NS}}}space', 'preserve')
+                    offset = stop
+                return paragraph_text(p)
+        return text
     if style == 'Heading2':
         match = re.match(r'^((?:\d+\.\d+|[A-Z]\.\d+))\s+(.+)$', text)
     elif style == 'Heading3':
@@ -1884,7 +1911,7 @@ def validate_xml_parts(unzip_dir: Path) -> None:
             raise ValueError(f'invalid XML part {path.relative_to(unzip_dir)}: {exc}') from exc
 
 
-_RESIDUAL_MARKER_BYTES = re.compile(rb'TJUFE_(?:XREF|LABEL|EQLABEL|EQCONTROL|OPAQUE_REGION)')
+_RESIDUAL_MARKER_BYTES = re.compile(rb'TJUFE_(?:XREF|LABEL|EQLABEL|EQCONTROL|OPAQUE_REGION|EXPLICIT_OUTER_COVER_BOUNDARY)')
 
 
 def strip_label_markers_from_package(unzip_dir: Path) -> int:
@@ -2075,8 +2102,22 @@ def normalize_bibliography_label_spacing(body: ET.Element) -> int:
         for index, node in enumerate(nodes):
             if node.tag != qn('w', 't'):
                 continue
-            match = label_re.match(node.text or '')
+            value = node.text or ''
+            # Legacy \bibitem translation may keep the label, separator and
+            # entry in one run after stripping the source-key sentinel.
+            joined = re.match(r'^\s*(\[[0-9０-９]+\])[ \t]+(?=\S)', value)
+            if joined:
+                fixed = joined.group(1) + ' ' + value[joined.end():]
+                if fixed != value:
+                    node.text = fixed
+                    node.set(f'{{{XML_NS}}}space', 'preserve')
+                    changed += 1
+                break
+            match = label_re.match(value)
             if match:
+                for earlier in nodes[:index]:
+                    if earlier.tag == qn('w', 't') and (earlier.text or '').isspace():
+                        earlier.text = ''
                 node.text = match.group(1) + ' '
                 node.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
                 label_index = index
@@ -2105,6 +2146,50 @@ def normalize_bibliography_label_spacing(body: ET.Element) -> int:
         if paragraph_changed:
             changed += 1
     return changed
+
+
+_EXPLICIT_COVER_BOUNDARY = 'TJUFE_EXPLICIT_OUTER_COVER_BOUNDARY'
+
+
+def remove_writer_prelude_for_explicit_cover(body: ET.Element) -> int:
+    """Remove only the Pandoc title block before an explicit cover boundary.
+
+    No boundary means existing body/title handling stays unchanged. Reject an
+    ambiguous boundary rather than dropping a field, anchor or real content.
+    Core properties are separate and are not changed by this operation.
+    """
+    def text_of(p):
+        return ''.join(t.text or '' for t in p.iter(qn('w', 't')))
+
+    def plain(p):
+        return p.tag == qn('w', 'p') and all(
+            n.tag == qn('w', 'pPr')
+            or (n.tag == qn('w', 'r') and all(
+                a.tag in {qn('w', 'rPr'), qn('w', 't'), qn('w', 'br')} for a in n))
+            for n in p
+        ) and not any(p.iter(qn('w', 'sectPr')))
+
+    children = list(body)
+    markers = [i for i, p in enumerate(children) if text_of(p) == _EXPLICIT_COVER_BOUNDARY]
+    if not markers:
+        return 0
+    if len(markers) != 1:
+        raise ValueError('ambiguous explicit cover boundary')
+    i = markers[0]
+    prefix_styles = {'Title': 0, 'Subtitle': 1, 'Author': 2, 'Date': 3}
+    if (
+        i + 1 >= len(children)
+        or not plain(children[i])
+        or paragraph_style(children[i + 1]) != 'CoverTopLine'
+        or any(not plain(p) or paragraph_style(p) not in prefix_styles for p in children[:i])
+    ):
+        raise ValueError('unexpected Word content before explicit cover')
+    values = [prefix_styles[paragraph_style(p)] for p in children[:i]]
+    if values != sorted(values) or any(values.count(v) > 1 for v in (0, 1, 3)):
+        raise ValueError('unexpected Word title-block sequence before explicit cover')
+    for p in children[:i + 1]:
+        body.remove(p)
+    return i
 
 
 def process_docx(input_path: Path, output_path: Path) -> None:
@@ -2142,6 +2227,8 @@ def process_docx(input_path: Path, output_path: Path) -> None:
         body = document_root.find(qn('w', 'body'))
         if body is None:
             raise RuntimeError('document body not found')
+
+        remove_writer_prelude_for_explicit_cover(body)
 
         # remove pandoc auto title-block residue at document top
         removable = {'Author', 'Date'}

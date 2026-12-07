@@ -84,6 +84,21 @@ def flatten_fields(frames):
         yield from flatten_fields(frame['children'])
 
 
+def toc_cache_state(toc):
+    """Classify the field envelope, without trusting its cache or pagination."""
+    if toc.get("separator") is None or toc.get("end") is None:
+        return "unresolved"
+    descendants = list(flatten_fields([toc]))[1:]
+    page_refs = [f for f in descendants if f["opcode"] == "PAGEREF"]
+    if page_refs and all(f.get("parent_result") and f.get("separator") is not None
+                         and any(t.strip() for t in f["cached_text"]) for f in page_refs):
+        return "entry_cache_present"
+    if descendants or toc.get("simple_fields") or any(t.strip() for t in toc["cached_text"]):
+        return "unresolved"
+    if toc.get("unsafe"):
+        return "unresolved"
+    return "empty"
+
 def toc_result_paragraphs(doc):
     """Identify cached TOC paragraphs before role assignment or text mutation.
 
@@ -184,12 +199,25 @@ def request_toc_refresh(doc, *, apply=True, request_document_update=True):
             report['refresh_flags_written'] = True
         report['document_wide_update_requested'] = bool(apply and request_document_update)
         report['status'] = 'native_update_required'
+        cache_states = [toc_cache_state(toc) for toc in tocs]
+        report['toc_cache_states'] = cache_states
+        report['page_numbers_only_eligible'] = bool(cache_states) and all(
+            state == 'entry_cache_present' for state in cache_states)
+        if 'empty' in cache_states:
+            report['findings'].append({'code': 'toc_bootstrap_required_before_page_only'})
         report['native_refresh_pair_audit'] = {
             'entrypoint': 'scripts/native_toc_refresh_audit.py',
             'before_after_same_object_required': True,
             'page_only_not_entire_table': True,
         }
-        report['required_action'] = (
+        if 'empty' in cache_states:
+            report['required_action'] = (
+                'An empty TOC needs source-bound entries before any page numbers only operation. '
+                'Do not fabricate page labels or count an empty cache as updated. '
+            )
+        else:
+            report['required_action'] = ''
+        report['required_action'] += (
             'Choose an explicit native TOC action: page numbers only when entries have not changed; '
             'entire table when heading text, outline levels, or scope changed. Save/reopen, compare '
             'both exact downloads with the paired audit, then verify each actual destination/footer. '

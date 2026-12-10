@@ -48,6 +48,8 @@ def initialize_campaign(campaign: Path) -> dict:
     campaign=Path(campaign);campaign.mkdir(parents=True,exist_ok=True)
     with _locked(campaign) as path:
         if path.exists():return _validate(strict_json_read(path))
+        from durable_checkpoint import MARK
+        if os.path.lexists(campaign/MARK):raise ValueError('protected_campaign_ledger_missing: restore the exact head, never initialize')
         state={'schema_version':'thesis-validation-budget/v1','campaign_id':str(uuid.uuid4()),'limits':dict(LIMITS),'operations':{}}
         atomic_json(path,state);return state
 
@@ -66,11 +68,24 @@ def read_budget(campaign: Path) -> dict:
     return _summary(_validate(strict_json_read(path)))
 
 
+def _write_operation(path: Path, state: dict) -> None:
+    # Called under the existing exclusive campaign lock. Write through the
+    # complete protected state BEFORE granting any budgeted side effect.
+    from durable_checkpoint import MARK, refresh_locked
+    if os.path.lexists(path.parent / MARK):
+        data=(strict_json_dumps(state,indent=2,sort_keys=True)+'\n').encode('utf-8')
+        refresh_locked(path.parent,data)
+    atomic_json(path,state)
+
+
 def reserve_operation(campaign: Path,candidate_id: str,kind: str,operation_id: str) -> dict:
     if kind not in KINDS or not all(isinstance(v,str) and v.strip() and len(v)<256 for v in (candidate_id,operation_id)):
         raise ValueError('invalid operation identity or kind')
     with _locked(campaign) as path:
         if not path.is_file():raise ValueError('initialize campaign explicitly before use')
+        from durable_checkpoint import MARK, read_marker
+        if os.path.lexists(path.parent/MARK) and read_marker(path.parent)['plan']['run_id']!=candidate_id:
+            return {'status':'blocked','can_execute':False,'reason':'protected_run_mismatch'}
         state=_validate(strict_json_read(path));ops=state['operations']
         if operation_id in ops:
             old=ops[operation_id]
@@ -86,7 +101,7 @@ def reserve_operation(campaign: Path,candidate_id: str,kind: str,operation_id: s
         elif sum(op['candidate_id']==candidate_id and op['kind']==kind for op in charged)>=LIMITS[kind]:reason=f'{kind}_limit_reached'
         if reason:return {'status':'blocked','can_execute':False,'reason':reason}
         ops[operation_id]={'candidate_id':candidate_id,'kind':kind,'outcome':'reserved','evidence':{}}
-        atomic_json(path,state)
+        _write_operation(path,state)
         return {'status':'reserved','can_execute':True,'operation_id':operation_id,'replayed':False}
 
 
@@ -102,13 +117,21 @@ def record_operation(campaign: Path,operation_id: str,outcome: str,evidence: dic
         if op['outcome'] in {'completed','failed','not_executed'}:
             if op['outcome']==outcome and op['evidence']==evidence:return dict(op)
             raise ValueError('terminal outcome is immutable')
-        op.update(outcome=outcome,evidence=evidence);atomic_json(path,state);return dict(op)
+        op.update(outcome=outcome,evidence=evidence);_write_operation(path,state);return dict(op)
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('command',choices=['init','status','reserve','record']);p.add_argument('--campaign',type=Path,required=True)
     p.add_argument('--candidate-id');p.add_argument('--kind',choices=sorted(KINDS));p.add_argument('--operation-id');p.add_argument('--outcome',choices=sorted(OUTCOMES-{'reserved'}));p.add_argument('--evidence',type=Path)
+    p.add_argument('--local-only',action='store_true',help='explicit single-host exception for an unprotected campaign')
     a=p.parse_args()
+    if a.command in ('reserve','record') and not a.local_only:
+        from durable_checkpoint import read_marker
+        try:
+            read_marker(a.campaign)
+        except (ValueError,KeyError,TypeError,OSError) as exc:
+            print(strict_json_dumps({'status':'blocked','reason':'durable_checkpoint_required','detail':str(exc),'can_execute':False}))
+            return 2
     if a.command=='init':r=initialize_campaign(a.campaign)
     elif a.command=='status':r=read_budget(a.campaign)
     elif a.command=='reserve':r=reserve_operation(a.campaign,a.candidate_id,a.kind,a.operation_id)

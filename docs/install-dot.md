@@ -27,6 +27,8 @@ is not proof that a document has passed visual acceptance.
 
 ## Recover an existing startup checkpoint
 
+If the original mount is gone, [restore the latest protected same-campaign checkpoint](durable-checkpoint.md) first. A hash alone cannot reconstruct missing bytes.
+
 Before reopening or re-running an existing project, run the read-only guard
 from the complete selected skill using its pinned Python environment:
 

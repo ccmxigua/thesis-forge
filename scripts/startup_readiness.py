@@ -71,14 +71,17 @@ def _bad_operation_evidence(operations: dict) -> list[str]:
 
 
 def _official_session(work: Path, config: dict, *, inspect: bool) -> dict:
-    from current_session import CONFIG_KEYS, inspect_session
+    from current_session import CONFIG_KEYS, inspect_session, session_context
     # The baseline contract includes code fingerprint, source identities,
     # packet hashes and the whole authoritative run manifest. A marker or
     # abbreviated reconstruction here cannot stand in for that provenance.
-    if set(config) != CONFIG_KEYS:
+    if not CONFIG_KEYS <= set(config):
         return {'next_action': 'blocked'}
     if not inspect:
         return {'next_action': 'not_inspected'}
+    # Delegate the exact per-version key/manifest contract to the official reader.
+    if session_context(work)['config'] != config:
+        return {'next_action': 'blocked'}
     return inspect_session(work, include_checks=False)
 
 
@@ -233,7 +236,7 @@ def inspect_readiness(*, root: Path, manifest_sha256: str, campaign: Path,
         else:
             try:
                 config = strict_json_loads(_regular_bytes(Path(work_dir) / 'current-session.json').decode('utf-8'))
-                if not isinstance(config, dict) or config.get('schema_version') != 'thesis-current-session/v1':
+                if not isinstance(config, dict) or config.get('schema_version') not in {f'thesis-current-session/v{v}' for v in range(1,5)}:
                     raise ValueError('unsupported checkpoint')
             except (UnicodeError, ValueError, OSError):
                 block('session_checkpoint_invalid',
@@ -260,7 +263,7 @@ def inspect_readiness(*, root: Path, manifest_sha256: str, campaign: Path,
                     code_changed = 'code_changed' in guard.get('blocked_reasons', [])
                     if step not in {'blocked', 'not_inspected'}:
                         binding = guard.get('binding')
-                        if (step not in {'semantic_response', 'merge_response', 'generate_candidate', 'independent_review'}
+                        if (step not in {'semantic_response', 'merge_response', 'prepare_semantic_review', 'generate_candidate', 'independent_review'}
                                 or not isinstance(binding, dict) or binding.get('run_id') != run_id):
                             step = 'blocked'
                     if allowed and _regular_bytes(ledger) != lbytes:

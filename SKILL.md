@@ -61,9 +61,14 @@ report the missing capability rather than claim universal execution.
    /absolute/thesis.docx --work-dir /absolute/new-run --campaign
    /absolute/campaign --author-task-id <actual-current-task-id>`. This invokes
    the existing provider-free preparation workflow, not another model CLI.
+   Before remote work proceeds, [protect the prepared run and its exact repair
+   package on a separately retained private store](docs/durable-checkpoint.md).
+   The normal generation command refuses an unprotected case. Do not treat a
+   second workspace folder as durable. If no verified store is available, stop
+   before spending quota; do not replace a missing case or reset the budget.
 3. Read **all** packets named by `review/requirements/host-agent-review-manifest.json`
    and `llm-request-chunks.json`. Write each declarative response to the exact
-   `batch.response_filename`. Use the current conversation's model; do not
+   `batch.response_filename`. Checkpoint accepted response batches before handing off. Use the current conversation's model; do not
    invent model identity. Run the existing `merge_host_agent_review.py` against
    that review directory. Missing/stale chunks block continuation.
 4. Use `current_session.py status`, `next`, or `resume --work-dir <run>` to

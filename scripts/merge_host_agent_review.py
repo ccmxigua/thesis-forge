@@ -46,6 +46,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (OSError, ValueError, json.JSONDecodeError, KeyError, TypeError) as exc:
         parser.error(str(exc))
+    if (review_dir.name == 'requirements' and review_dir.parent.name == 'review'
+            and (review_dir.parent.parent / 'current-session.json').is_file()):
+        from durable_checkpoint import save_if_protected
+        import sqlite3
+        try:
+            save_if_protected(review_dir.parent.parent)
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as exc:
+            print(json.dumps({'status':'merged_locally_checkpoint_blocked','detail':str(exc),
+                              'can_execute':False},ensure_ascii=False))
+            return 2
     print(json.dumps({"status": "merged", **metadata}, ensure_ascii=False))
     return 0
 

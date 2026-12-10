@@ -351,11 +351,19 @@ def prepare_semantic_review(work_dir: Path) -> dict:
         status['next_action']='blocked'
         status['blocked_reasons'].append('semantic_request_preparation_failed')
         return status
+    from durable_checkpoint import save_if_protected
+    save_if_protected(work)
     return inspect_session(work)
 
 
-def generate_candidate(work_dir: Path,operation_id: str,*,semantic_response: Path | None=None) -> dict:
-    work=Path(work_dir).resolve();status=inspect_session(work)
+def generate_candidate(work_dir: Path,operation_id: str,*,semantic_response: Path | None=None,local_only: bool=False) -> dict:
+    work=Path(work_dir).resolve()
+    from durable_checkpoint import require_protected_work
+    try:
+        require_protected_work(work, local_only=local_only)
+    except (ValueError,KeyError,TypeError,OSError) as exc:
+        return {'next_action':'blocked','blocked_reasons':['durable_checkpoint_required',str(exc)],'can_execute':False}
+    status=inspect_session(work)
     if status['next_action']!='generate_candidate':return status
     ctx=session_context(work);config=ctx['config'];campaign=Path(config['campaign'])
     if 'style_template' in config:verify_template_binding(config['style_template'],ctx['manifest'])
@@ -402,11 +410,11 @@ def main():
     for command in ('status','next','resume','prepare-semantic-review','generate'):
         child=sub.add_parser(command);child.add_argument('--work-dir',type=Path,required=True)
         if command=='generate':
-            child.add_argument('--operation-id',required=True);child.add_argument('--semantic-response',type=Path)
+            child.add_argument('--local-only',action='store_true',help='explicitly accept a single-host unprotected run');child.add_argument('--operation-id',required=True);child.add_argument('--semantic-response',type=Path)
     a=p.parse_args()
     if a.command=='run':r=prepare_session(a.requirements,a.input,a.work_dir,a.campaign,author_task_id=a.author_task_id,style_template=a.style_template,source_evidence_contract=a.source_evidence_contract,tex_overlay=a.tex_overlay)
     elif a.command=='prepare-semantic-review':r=prepare_semantic_review(a.work_dir)
-    elif a.command=='generate':r=generate_candidate(a.work_dir,a.operation_id,semantic_response=a.semantic_response)
+    elif a.command=='generate':r=generate_candidate(a.work_dir,a.operation_id,semantic_response=a.semantic_response,local_only=a.local_only)
     elif a.command=='next':r=next_action(a.work_dir)
     else:r=inspect_session(a.work_dir)
     print(strict_json_dumps(r,indent=2));return 1 if r['next_action']=='blocked' else 0

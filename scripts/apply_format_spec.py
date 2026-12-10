@@ -11,9 +11,10 @@ import sys
 import tempfile
 import zipfile
 from fractions import Fraction
+from io import BytesIO
 from math import isfinite
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from host_adapters.codex import resolve_reasoning_effort
 
@@ -54,6 +55,7 @@ from docx_semantics import (
     matches_structural_detector,
     iter_document_nodes,
 )
+from existing_requirement_contract import SCOPED_EXISTING_BINDING
 from format_spec_validation import load_and_validate
 from header_scope import (
     compile_header_scope_plan, compile_header_scope_rules,
@@ -72,7 +74,13 @@ from source_table_contract import (
     resolve_bound_requirement_docx,
 )
 from source_obligation_inventory_input import load_bound_scope_inventory
-from source_scope_binding import validate_source_scope_binding
+from source_scope_binding import (
+    VERIFIED_ORDERED_SCOPE_BINDINGS,
+    ordered_scope_binding_sha256,
+    resolve_ordered_field_targets,
+    source_ordered_section_boundary,
+    validate_source_scope_binding,
+)
 from source_binding_report import build_source_binding_report
 from manual_review import (
     add_manual_review_items,
@@ -2624,6 +2632,9 @@ def validate_content_instance_source_bindings(
     if not isinstance(instances, list):
         return ["content_instances_must_be_array"], {}
     if not instances:
+        if (isinstance(extraction_manifest, dict)
+                and extraction_manifest.get(VERIFIED_ORDERED_SCOPE_BINDINGS)):
+            return ["ordered_scope_confirmation_instances_missing"], {}
         return [], {}
     if (
         not isinstance(clauses, list) or not isinstance(evidence_doc, dict)
@@ -3034,14 +3045,78 @@ def validate_content_instance_source_bindings(
             errors.append(f"{label}:no_matching_source_bound_requirement")
         if instance_bindings:
             bindings[instance_id] = instance_bindings
+    scope_confirmations = extraction_manifest.get(VERIFIED_ORDERED_SCOPE_BINDINGS, {})
+    if not isinstance(scope_confirmations, dict):
+        errors.append("ordered_scope_confirmation_manifest_invalid")
+        scope_confirmations = {}
+    known_scoped_ids = [item["id"] for item in requirements
+                        if isinstance(item, dict) and isinstance(item.get("id"), str)
+                        and "source_scope" in item]
+    if not scope_confirmations.keys() <= set(known_scoped_ids):
+        errors.append("ordered_scope_confirmation_manifest_has_unbound_requirements")
+    authoritative_scope_confirmations: dict[str, dict[str, Any]] = {}
+    if scope_confirmations and not errors:
+        # Reparse the exact bytes before treating a stored hash as authority.
+        # The extraction engine reproduces the normative styles as well as
+        # the selected cells in the separate target.
+        from requirements_engine import reproduce_runtime_ordered_scope_confirmations
+        live_errors, authoritative_scope_confirmations = reproduce_runtime_ordered_scope_confirmations(
+            extraction_manifest, evidence_doc, clauses,
+        )
+        errors.extend(live_errors)
+    current_authority_verified = not errors
+    normative_by_id = {item["id"]: item for item in clauses
+                       if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    structure_ids = {item["id"] for item in structure_clauses
+                     if isinstance(item, dict) and isinstance(item.get("id"), str)}
     for requirement in requirements:
         if not isinstance(requirement, dict) or "source_scope" not in requirement:
             continue
         requirement_id = str(requirement.get("id") or "")
         role = str(requirement.get("role") or "")
+        cited_ids = requirement.get("clause_ids") or []
+        if not isinstance(cited_ids, list) or any(not isinstance(cid, str) for cid in cited_ids):
+            errors.append(f"requirement:{requirement_id}:source_scope_citations_invalid")
+            continue
+        allowed_citations = set(cited_ids)
+        scope = requirement.get("source_scope")
+        confirmation = scope_confirmations.get(requirement_id)
+        normative_clause = None
+        field_list_clause_ids: list[str] = []
+        if requirement_id in scope_confirmations:
+            # Only a current, code-issued receipt may bridge normative
+            # citations to a separate verified structural target.
+            normative_clause = normative_by_id.get(cited_ids[0]) if len(cited_ids) == 1 else None
+            if (not isinstance(confirmation, str) or not re.fullmatch(r"[0-9a-f]{64}", confirmation)
+                    or not isinstance(manifest_structure_source, dict)
+                    or spec.get("analysis_mode") != "llm_primary"
+                    or spec.get("semantic_review_provenance_valid") is not True
+                    or not current_authority_verified or known_scoped_ids.count(requirement_id) != 1
+                    or normative_clause is None or cited_ids[0].startswith("STRUCT-")
+                    or requirement.get("source_text") != normative_clause.get("text")
+                    or requirement.get("evidence_ids") != normative_clause.get("evidence_ids")):
+                errors.append(f"requirement:{requirement_id}:ordered_scope_confirmation_invalid_current_source")
+                continue
+            resolved = resolve_ordered_field_targets(normative_clause, combined_clauses, role)
+            targets = resolved.get("target_clause_ids") or []
+            if (resolved.get("status") != "resolved" or not targets
+                    or not set(targets) <= structure_ids
+                    or any(not value.startswith("STRUCT-") for value in targets)
+                    or resolved.get("source_document") != manifest_structure_source.get("path")
+                    or resolved.get("source_document_sha256") != manifest_structure_source.get("sha256")
+                    or scope != {"kind": "explicit_clause_set", "anchor_clause_ids": [],
+                                 "target_clause_ids": targets}):
+                errors.append(f"requirement:{requirement_id}:ordered_scope_confirmation_invalid_current_target")
+                continue
+            authority = authoritative_scope_confirmations.get(requirement_id)
+            if (authority is None
+                    or authority["host"].get(SCOPED_EXISTING_BINDING) != confirmation):
+                errors.append(f"requirement:{requirement_id}:ordered_scope_confirmation_digest_mismatch")
+                continue
+            field_list_clause_ids = resolved["field_list_clause_ids"]
+            allowed_citations.update(targets)
         scope_errors, scope_projection = validate_source_scope_binding(
-            requirement.get("source_scope"), clauses_by_id.values(),
-            cited_clause_ids=set(requirement.get("clause_ids") or []),
+            scope, clauses_by_id.values(), cited_clause_ids=allowed_citations,
         )
         if scope_errors or scope_projection is None:
             errors.extend(
@@ -3078,6 +3153,20 @@ def validate_content_instance_source_bindings(
             selected_ids.add(str(candidates[0].get("id")))
         if set(requested_instance_ids) != selected_ids:
             errors.append(f"requirement:{requirement_id}:source_scope_instance_projection_mismatch")
+            if confirmation is not None:
+                continue
+        if confirmation is not None:
+            instance_map = {item["id"]: item for item in instances
+                            if isinstance(item, dict) and isinstance(item.get("id"), str)}
+            if (not all(instance_id in bindings and instance_id in instance_map
+                        for instance_id in requested_instance_ids)
+                    or ordered_scope_binding_sha256(
+                        requirement, normative_clause, manifest_structure_source,
+                        scope_projection, field_list_clause_ids,
+                        [instance_map[instance_id] for instance_id in requested_instance_ids],
+                    ) != confirmation):
+                errors.append(f"requirement:{requirement_id}:ordered_scope_confirmation_digest_mismatch")
+                continue
         scope_digest_payload = {
             "source_scope": scope_projection,
             "source_document_sha256": manifest_source_sha256,
@@ -3107,6 +3196,8 @@ def validate_content_instance_source_bindings(
         for instance_id in selected_ids:
             for binding in bindings.get(instance_id, []):
                 binding.update(copy.deepcopy(scope_receipt))
+                if confirmation is not None:
+                    binding["verified_ordered_instance_sha256"] = sha256_json(instance_map[instance_id])
     return errors, bindings
 
 
@@ -3267,11 +3358,112 @@ def _validate_source_binding_paragraph(paragraph: Paragraph, binding: dict[str, 
         raise ValueError("source location literal is not unique within its target paragraph")
 
 
+class _OrderedTargetAnchor(NamedTuple):
+    paragraph: Paragraph
+    table: Any
+    cover_heading: Any
+    cover_heading_sha256: str
+    binding_sha256: str
+
+
+def _ordered_scope_instance_ids(
+    spec: dict[str, Any], source_bindings: dict[str, list[dict[str, Any]]],
+) -> set[str]:
+    ids = {
+        instance_id for requirement in spec.get("requirements", [])
+        if isinstance(requirement, dict) and isinstance(requirement.get("source_scope"), dict)
+        and any(str(cid).startswith("STRUCT-") and cid not in (requirement.get("clause_ids") or [])
+                for cid in requirement["source_scope"].get("target_clause_ids", []))
+        for instance_id in (requirement.get("field_instance_ids") or [])
+    }
+    ids.update(instance_id for instance_id, bindings in source_bindings.items()
+               if any(isinstance(binding, dict) and "verified_ordered_instance_sha256" in binding
+                      for binding in bindings))
+    return ids
+
+
+def _ordered_cover_heading(doc: Document, table: Any) -> tuple[Any, str] | None:
+    from requirements_engine import _text
+
+    anchor = None
+    for child in doc._body._element:
+        if child is table:
+            return anchor
+        if child.tag == qn("w:p"):
+            text = _text(child)
+            has_boundary, section = source_ordered_section_boundary(text)
+            if has_boundary:
+                anchor = (child, hashlib.sha256(text.encode("utf-8")).hexdigest()) if section == "cover" else None
+    return None
+
+
+def _verified_ordered_target_anchors(
+    doc: Document, spec: dict[str, Any], source_bindings: dict[str, list[dict[str, Any]]],
+    target_source_path: Path | None, target_source_sha256: str | None,
+    *, retained: dict[tuple[str, int], _OrderedTargetAnchor] | None = None,
+) -> dict[tuple[str, int], _OrderedTargetAnchor]:
+    """Capture exact XML objects before edits; then recheck attachment, scope and text."""
+    ordered_ids = _ordered_scope_instance_ids(spec, source_bindings)
+    raw_instances = spec.get("content_instances", spec.get("cover_field_instances", []))
+    targets: dict[tuple[str, int], _OrderedTargetAnchor] = {}
+    body = doc._body
+    headings: dict[Any, tuple[Any, str] | None] = {}
+    for instance_id in sorted(ordered_ids):
+        instances = [item for item in raw_instances if isinstance(item, dict) and item.get("id") == instance_id]
+        bindings = source_bindings.get(instance_id) or []
+        if len(instances) != 1 or target_source_path is None or not target_source_sha256 or not bindings:
+            raise ValueError(f"ordered scope requires the exact verified target: {instance_id}")
+        for index, binding in enumerate(bindings):
+            if (not isinstance(binding, dict) or not isinstance(binding.get("location"), dict)
+                    or binding.get("source_kind") != "table_cell"
+                    or binding.get("source_document") != str(target_source_path)
+                    or binding.get("source_document_sha256") != target_source_sha256):
+                raise ValueError(f"ordered scope requires the exact verified target: {instance_id}")
+            if binding.get("verified_ordered_instance_sha256") != sha256_json(instances[0]):
+                raise ValueError(f"ordered scope properties differ from verified source: {instance_id}")
+            key = (instance_id, index)
+            fingerprint = sha256_json(binding)
+            current_binding = dict(binding)
+            prior = retained.get(key) if retained is not None else None
+            if retained is None:
+                paragraph = _paragraph_at_source_location(doc, binding)
+                if paragraph is None:
+                    raise ValueError(f"ordered scope requires the exact verified target: {instance_id}")
+                table = paragraph._p.getparent().getparent().getparent()
+            else:
+                if (prior is None or prior.binding_sha256 != fingerprint
+                        or prior.table.getparent() is not body._element):
+                    raise ValueError(f"ordered scope no longer resolves to the original cover paragraph: {instance_id}")
+                table = prior.table
+                current_binding["location"] = {
+                    **binding["location"], "table_child_index": body._element.index(table),
+                }
+                paragraph = _paragraph_at_source_location(doc, current_binding)
+                if paragraph is None or paragraph._p is not prior.paragraph._p:
+                    raise ValueError(f"ordered scope no longer resolves to the original cover paragraph: {instance_id}")
+            if table not in headings:
+                headings[table] = _ordered_cover_heading(doc, table)
+            heading = headings[table]
+            if heading is None or (prior is not None and (
+                heading[0] is not prior.cover_heading or heading[1] != prior.cover_heading_sha256
+            )):
+                raise ValueError(f"ordered scope no longer resolves to the original cover heading: {instance_id}")
+            if (prior is None and binding.get("table_context_sha256") !=
+                    _serialized_table_context_sha256(Table(table, body))):
+                raise ValueError(f"ordered scope original cover table text disagrees with verified source: {instance_id}")
+            _validate_source_binding_paragraph(paragraph, binding)
+            targets[key] = _OrderedTargetAnchor(paragraph, table, *heading, fingerprint)
+    if retained is not None and retained.keys() != targets.keys():
+        raise ValueError("ordered scope retained target inventory differs from the verified bindings")
+    return targets
+
+
 def apply_content_instance_overrides(
     doc: Document, spec: dict[str, Any], mappings: dict[str, Any],
     source_bindings: dict[str, list[dict[str, Any]]],
     *, target_source_document: Path | None = None,
     source_paragraphs: list[Paragraph] | None = None,
+    ordered_scope_anchors: dict[tuple[str, int], _OrderedTargetAnchor] | None = None,
 ) -> list[dict[str, Any]]:
     """Apply per-instance style overrides without merging literal text into roles.
 
@@ -3329,6 +3521,14 @@ def apply_content_instance_overrides(
             raise ValueError("content-instance target source bytes differ from locator source")
         return True
 
+    # All scoped anchors are rechecked before the first write. Never switch a
+    # source-bound cell to another paragraph because the text looks similar.
+    ordered_targets = _verified_ordered_target_anchors(
+        doc, spec, source_bindings, target_source_path, target_source_sha256,
+        retained=ordered_scope_anchors,
+    )
+    ordered_instance_ids = {item[0] for item in ordered_targets}
+
     # Unlocated heading literals identify main-story headings, not identical
     # running heads, table examples, or field-cache text. Intersect with the
     # original source inventory below so generated paragraphs remain ineligible.
@@ -3357,13 +3557,16 @@ def apply_content_instance_overrides(
         matches: list[Paragraph] = []
         seen_paragraphs: set[Any] = set()
         binding_by_paragraph: dict[Any, dict[str, Any]] = {}
-        for binding in bindings:
+        for index, binding in enumerate(bindings):
             if not isinstance(binding, dict):
                 raise ValueError(f"content instance {instance_id!r} has malformed source binding")
             fragment_text = binding.get("text")
             if not isinstance(fragment_text, str) or not fragment_text:
                 raise ValueError(f"content instance {instance_id!r} source binding lacks exact text")
-            if (isinstance(binding.get("location"), dict)
+            target = ordered_targets.get((instance_id, index))
+            if target is not None:
+                paragraph = target.paragraph
+            elif (isinstance(binding.get("location"), dict)
                     and location_belongs_to_target(binding)):
                 paragraph = _paragraph_at_source_location(doc, binding)
                 if paragraph is None:
@@ -3441,7 +3644,10 @@ def apply_content_instance_overrides(
             "target_locators": target_locators,
             "match_count": len(matches),
             "applied_count": applied,
-            "binding_policy": "source_file_bound_location_or_unique_target_literal",
+            "binding_policy": (
+                "verified_ordered_scope_exact_target_only" if instance_id in ordered_instance_ids
+                else "source_file_bound_location_or_unique_target_literal"
+            ),
             "status": status,
             "reason": ("literal content was matched and its instance style was applied"
                        if status == "applied" else
@@ -7179,8 +7385,20 @@ def main(argv: list[str]) -> int:
             "evaluation-unit source integrity validation failed:\n"
             + "\n".join(evaluation_unit_errors)
     )
-    source_drawing_baseline = audit_drawing_line_boxes(Document(args.input))
-    doc = Document(args.input)
+    ordered_scope_anchors = None
+    if _ordered_scope_instance_ids(spec, content_instance_source_bindings):
+        # Bind the same verified bytes as the in-memory Document before any
+        # header, appendix, cover or declaration operation can move nodes.
+        scoped_input = args.input.read_bytes()
+        doc = Document(BytesIO(scoped_input))
+        ordered_scope_anchors = _verified_ordered_target_anchors(
+            doc, spec, content_instance_source_bindings, args.input.resolve(),
+            hashlib.sha256(scoped_input).hexdigest(),
+        )
+        del scoped_input
+    else:
+        doc = Document(args.input)
+    source_drawing_baseline = audit_drawing_line_boxes(doc)
     # TOC compatibility must use early ownership; the separate 1.0.3
     # execution snapshot below is taken after section/cover preparation.
     from toc_heading_fonts import bound_heading_plan, compact_toc_heading_fonts, audit_toc_heading_fonts
@@ -7549,6 +7767,7 @@ def main(argv: list[str]) -> int:
         doc, spec, mappings, content_instance_source_bindings,
         target_source_document=args.input,
         source_paragraphs=original_source_paragraphs,
+        ordered_scope_anchors=ordered_scope_anchors,
     )
     pending_content = insert_missing_content_placeholders(
         doc, spec, mappings, review_draft=args.output_policy == "review_draft",

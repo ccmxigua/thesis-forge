@@ -3,13 +3,16 @@
 The module does not interpret prose such as “the above rule”.  A reviewer must
 select exact clause IDs; range forms are accepted only when their endpoints and
 all clauses between them are present in the same extracted paragraph or table
-row.  This keeps semantic ambiguity and parser limitations visible.
+row. A reviewer may instead confirm a verified deterministic occurrence at its
+normative clause; its separate ordered target remains code-owned.
 """
 from __future__ import annotations
 
 import hashlib
 import re
 from typing import Any
+
+from semantic_contract import sha256_json
 
 
 _ANAPHORA = re.compile(
@@ -240,6 +243,23 @@ def resolve_template_range_target(
 def _normalized_field_literal(value: Any) -> str:
     text = re.sub(r"\s+", "", str(value or ""))
     return text.strip(" ：:。；;，,、")
+
+
+def source_ordered_section_boundary(text: str) -> tuple[bool, str | None]:
+    """Use the same explicit section boundary for extraction and DOCX application."""
+    heading = re.sub(r"\s+", "", text)
+    numbered = re.match(
+        r"^(?:第[一二三四五六七八九十百零〇两\d]+章|"
+        r"[（(][一二三四五六七八九十\d]+[）)])(.*)$", heading,
+    )
+    tail = numbered.group(1) if numbered else heading
+    if re.fullmatch(r"封面(?:信息)?", tail):
+        return True, "cover"
+    if re.fullmatch(r"(?:扉页|题名页)", tail):
+        return True, "title_page"
+    # Unknown numbered sections end a prior cover/title scope; ordinary
+    # paragraphs and inserted declaration text cannot become scope anchors.
+    return numbered is not None, None
 
 
 def _section_marker(clause: dict[str, Any]) -> str | None:
@@ -726,3 +746,35 @@ def validate_source_scope_binding(
         "target_clause_ids": resolved_targets,
         "target_spans": source_spans,
     }
+
+
+VERIFIED_ORDERED_SCOPE_BINDINGS = "verified_ordered_scope_bindings"
+
+
+def ordered_scope_binding_sha256(
+    requirement: dict[str, Any],
+    normative_clause: dict[str, Any],
+    structure_source: dict[str, Any],
+    scope_projection: dict[str, Any],
+    field_list_clause_ids: list[str],
+    instances: list[dict[str, Any]],
+) -> str:
+    """Hash the same current execution boundary in extraction and at runtime.
+
+    The requirement cites only the normative clause; the ordered field list
+    and STRUCT scope are locator inputs, never part of the compliance graph.
+    """
+    return sha256_json({
+        "protocol": "current_verified_ordered_existing_scope/v1",
+        "requirement": {
+            key: requirement[key] for key in (
+                "id", "role", "properties", "clause_ids", "evidence_ids", "source_text",
+                "source_scope", "field_instance_ids",
+            )
+        },
+        "normative_clause": normative_clause,
+        "structure_source": structure_source,
+        "scope": scope_projection,
+        "field_list_clause_ids": field_list_clause_ids,
+        "instances": instances,
+    })

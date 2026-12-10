@@ -18,6 +18,7 @@ from fixed_declaration_source import derive_fixed_declaration_candidates, bound_
 from semantic_contract import strict_json_loads
 from existing_requirement_contract import (
     existing_reference_errors, project_authoritative_existing_payloads,
+    UNBOUND_ORDERED_SCOPE_CLAUSES, scoped_confirmation_relation_errors,
 )
 from source_obligation_compiler import (
     PUBLICATION_DEFAULT_OBLIGATION_ID,
@@ -1692,6 +1693,11 @@ def validate_response(response: Any, chunk: dict[str, Any]) -> list[str]:
         return errors + ["requirements_must_be_array"]
 
     errors.extend(input_prerequisite_errors(response))
+    for index, row_errors in scoped_confirmation_relation_errors(
+        response, existing_map, unbound_clause_ids=chunk.get(UNBOUND_ORDERED_SCOPE_CLAUSES),
+    ).items():
+        errors.extend(f"$.requirements[{index}].existing_requirement_id: {reason}"
+                      for reason in row_errors)
     requirement_clause_sets: list[set[str]] = []
     for index, item in enumerate(requirements):
         if not isinstance(item, dict):

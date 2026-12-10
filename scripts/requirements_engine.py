@@ -10,13 +10,14 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import io
 import json
 import re
 import sys
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
@@ -28,6 +29,9 @@ from document_text_font import (TEXT_FONT_ROLES, compile_document_latin_font,
                                 compile_document_font_applicability, document_font_policy,
                                 document_font_safe_roles, materialize_document_font_references)
 from existing_requirement_contract import (
+    SCOPED_EXISTING_BINDING,
+    UNBOUND_ORDERED_SCOPE_CLAUSES,
+    scoped_confirmation_relation_errors,
     existing_reference_errors,
     normalized_source_text,
     project_authoritative_existing_payloads as _project_authoritative_existing_payloads,
@@ -88,9 +92,12 @@ from source_obligation_compiler import (
     materialize_soft_keyword_count_guidance,
 )
 from source_scope_binding import (
+    VERIFIED_ORDERED_SCOPE_BINDINGS,
     diagnose_source_scope_reference,
+    ordered_scope_binding_sha256,
     resolve_ordered_field_targets,
     resolve_template_range_target,
+    source_ordered_section_boundary,
     validate_source_scope_binding,
 )
 from requirements_input import RequirementsInputError, normalize_requirements_input
@@ -596,7 +603,7 @@ def _paragraph_evidence(p: ET.Element, eid: str, kind: str, location: dict[str, 
     return {"id": eid, "kind": kind, "text": text, "style_id": style, "runs": runs, "location": location}
 
 
-def extract_document_evidence(docx: Path) -> dict[str, Any]:
+def extract_document_evidence(docx: Path | BinaryIO) -> dict[str, Any]:
     evidence: list[dict[str, Any]] = []
     active_source_section: str | None = None
     with zipfile.ZipFile(docx) as zf:
@@ -609,22 +616,9 @@ def extract_document_evidence(docx: Path) -> dict[str, Any]:
                 if child.tag == Q("p"):
                     item = _paragraph_evidence(child, f"E{len(evidence)+1:05d}", "paragraph", {"part": "document", "child_index": child_index, "order": order})
                     if item:
-                        heading = re.sub(r"\s+", "", str(item.get("text") or ""))
-                        numbered_heading = re.match(
-                            r"^(?:第[一二三四五六七八九十百零〇两\d]+章|"
-                            r"[（(][一二三四五六七八九十\d]+[）)])(.*)$",
-                            heading,
-                        )
-                        heading_tail = numbered_heading.group(1) if numbered_heading else heading
-                        if re.fullmatch(r"封面(?:信息)?", heading_tail):
-                            active_source_section = "cover"
-                        elif re.fullmatch(r"(?:扉页|题名页)", heading_tail):
-                            active_source_section = "title_page"
-                        elif numbered_heading:
-                            # A new numbered section ends a preceding cover or
-                            # title-page scope. Unknown sections never inherit
-                            # either marker by proximity.
-                            active_source_section = None
+                        has_boundary, section = source_ordered_section_boundary(str(item.get("text") or ""))
+                        if has_boundary:
+                            active_source_section = section
                         if active_source_section:
                             item["source_section_marker"] = active_source_section
                         evidence.append(item); order += 1
@@ -2144,6 +2138,10 @@ def build_rule_result(
                     "reason": ordered_targets.get("reason"),
                     "field_labels": ordered_targets.get("field_labels", []),
                     "field_list_clause_ids": ordered_targets.get("field_list_clause_ids", []),
+                    **({"candidate_field_list_clause_ids": [
+                        cid for cid in ordered_targets.get("candidate_clause_ids", [])
+                        if cid in clause_map and not cid.startswith("STRUCT-")
+                    ]} if ordered_targets.get("reason") == "ordered_field_list_not_unique" else {}),
                     "candidate_table_child_indexes": ordered_targets.get(
                         "candidate_table_child_indexes", []
                     ),
@@ -2310,6 +2308,250 @@ def build_runtime_anchor_inventory(docx: Path, evidence_doc: dict[str, Any]) -> 
     }
 
 
+def _has_external_ordered_scope(requirement: dict[str, Any]) -> bool:
+    scope = requirement.get("source_scope")
+    selectors = [requirement.get("clause_ids")]
+    if isinstance(scope, dict):
+        selectors.extend((scope.get("target_clause_ids"), scope.get("anchor_clause_ids")))
+    return any(
+        isinstance(value, str) and value.startswith("STRUCT-")
+        for selector in selectors if isinstance(selector, list) for value in selector
+    )
+
+
+def _current_structure_projection_matches_docx(projection: Any) -> bool:
+    """Compare a persisted selector projection with extraction from exact current bytes."""
+    if not isinstance(projection, dict):
+        return False
+    source = projection.get("source")
+    atoms, evidence = projection.get("clauses"), projection.get("evidence")
+    if (not isinstance(source, dict) or source.get("kind") != "target_thesis_structure_docx"
+            or source.get("same_artifact_as_requirements_source") is not False
+            or not isinstance(atoms, list) or not isinstance(evidence, list)):
+        return False
+    payload = {"evidence": evidence, "clauses": atoms}
+    if source.get("projection_sha256") != sha256_json(payload):
+        return False
+    try:
+        file = Path(source["path"]).resolve(strict=True)
+        raw = file.read_bytes()
+        if (str(file) != source["path"] or source["bytes"] != len(raw)
+                or source["sha256"] != hashlib.sha256(raw).hexdigest()):
+            return False
+        fresh = build_structure_target_evidence(extract_document_evidence(io.BytesIO(raw)), source)
+        return sha256_json({"evidence": fresh["evidence"], "clauses": fresh["clauses"]}) == source["projection_sha256"]
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ET.ParseError, zipfile.BadZipFile):
+        return False
+
+
+def reproduce_runtime_ordered_scope_confirmations(
+    extraction_manifest: dict[str, Any], evidence_doc: dict[str, Any], clauses: list[dict[str, Any]],
+) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Recompile the ordered rule/instance authority; no JSON bundle can self-authorize."""
+    target = evidence_doc.get("structure_source_document_evidence")
+    if not _current_structure_projection_matches_docx(target):
+        return ["ordered_scope_confirmation_live_structure_projection_mismatch"], {}
+    try:
+        original = Path(extraction_manifest["source_document"]).resolve(strict=True)
+        if original.suffix.lower() != ".docx":
+            return ["ordered_scope_confirmation_normalization_requires_verified_conversion"], {}
+        rules = Path(extraction_manifest["normalized_source_document"]).resolve(strict=True)
+        # DOCX normalization is a passthrough. Two independently hash-matched
+        # files do not prove the normalization lineage of a requirements file.
+        if original != rules:
+            return ["ordered_scope_confirmation_normalized_rules_not_original"], {}
+        if rules.samefile(Path(target["source"]["path"])):
+            return ["ordered_scope_confirmation_sources_must_be_distinct"], {}
+        raw = original.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        if (extraction_manifest["source_bytes"] != len(raw)
+                or extraction_manifest["normalized_source_bytes"] != len(raw)
+                or extraction_manifest["source_sha256"] != sha
+                or extraction_manifest["normalized_source_sha256"] != sha):
+            return ["ordered_scope_confirmation_normalized_rules_mismatch"], {}
+        normative_evidence = extract_document_evidence(io.BytesIO(raw))
+        if (sha256_json(normative_evidence["evidence"]) != sha256_json(evidence_doc["evidence"])
+                or sha256_json(split_clauses(normative_evidence)) != sha256_json(clauses)):
+            return ["ordered_scope_confirmation_live_normative_projection_mismatch"], {}
+        rule_spec, _, _ = build_rule_result(
+            Path(extraction_manifest["source_document"]), clauses, target_clauses=target["clauses"],
+        )
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ET.ParseError, zipfile.BadZipFile):
+        return ["ordered_scope_confirmation_live_normative_source_unavailable"], {}
+    return [], _verified_ordered_scope_confirmations(rule_spec, clauses, target)
+
+
+def _verified_ordered_scope_confirmations(
+    rule_spec: dict[str, Any],
+    clauses: list[dict[str, Any]],
+    structure_projection: Any,
+) -> dict[str, dict[str, Any]]:
+    """Separate the normative occurrence from the compiled target binding.
+
+    The host receives only an exact current rule selector. Target cells are
+    re-extracted and rebound by code, not accepted as host assertions or
+    promoted to normative clauses. An unavailable or ambiguous target never
+    produces a confirmable selector.
+    """
+    requirements = rule_spec.get("requirements", [])
+    if not isinstance(requirements, list):
+        return {}
+    ordered = [item for item in requirements if isinstance(item, dict)
+               and _has_external_ordered_scope(item)]
+    if not ordered or not _current_structure_projection_matches_docx(structure_projection):
+        return {}
+    source = structure_projection["source"]
+    atoms = structure_projection["clauses"]
+    try:
+        file = Path(source["path"]).resolve(strict=True)
+        rules = Path(rule_spec["source_document"]).resolve(strict=True)
+        # A legacy conversion may be used for ordinary analysis. It cannot
+        # issue this separate-target selector without independent lineage.
+        if rules.suffix.lower() != ".docx" or file.samefile(rules):
+            return {}
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return {}
+
+    all_clauses = [*clauses, *atoms]
+    by_id = {item["id"]: item for item in all_clauses
+             if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    if len(by_id) != len(all_clauses):
+        return {}
+    registry = rule_spec.get("content_instances")
+    if not isinstance(registry, list):
+        return {}
+    seen_ids = [item.get("id") for item in requirements if isinstance(item, dict)]
+    confirmed: dict[str, dict[str, Any]] = {}
+    for candidate in ordered:
+        # Chunk eligibility is request-only, not part of the compiled proof.
+        requirement = {key: value for key, value in candidate.items()
+                       if key != "_eligible_clause_ids"}
+        key, role = requirement.get("id"), requirement.get("role")
+        scope = requirement.get("source_scope")
+        cited = requirement.get("clause_ids")
+        if (not isinstance(key, str) or seen_ids.count(key) != 1
+                or role not in CONTENT_INSTANCE_ROLES or requirement.get("resolved_by") != "rule"
+                or not isinstance(cited, list) or any(not isinstance(cid, str) for cid in cited)
+                or len(cited) != len(set(cited)) or not set(cited) <= by_id.keys()):
+            continue
+        norm = [
+            item for item in clauses if item["id"] in cited
+            and item["text"] == requirement.get("source_text")
+            and not item["id"].startswith("STRUCT-") and item.get("evidence_ids")
+        ]
+        if len(norm) != 1:
+            continue
+        clause = norm[0]
+        resolved = resolve_ordered_field_targets(clause, all_clauses, role)
+        targets = resolved.get("target_clause_ids") or []
+        expected_scope = {"kind": "explicit_clause_set", "anchor_clause_ids": [],
+                          "target_clause_ids": targets}
+        if (resolved.get("status") != "resolved" or not targets or scope != expected_scope
+                or resolved.get("source_document") != str(file)
+                or resolved.get("source_document_sha256") != source["sha256"]
+                or any(not cid.startswith("STRUCT-") for cid in targets)):
+            continue
+        expected_citations = {clause["id"], *resolved["field_list_clause_ids"], *targets}
+        expected_evidence = {eid for cid in expected_citations for eid in by_id[cid]["evidence_ids"]}
+        rule_text = _non_page_text(clause["text"]) if parse_page_properties(clause["text"]) else clause["text"]
+        properties = _style_properties_for_role(role, parse_properties(rule_text))
+        if (set(cited) != expected_citations
+                or sorted(expected_evidence) != sorted(requirement.get("evidence_ids") or [])
+                or not properties or sha256_json(properties) != sha256_json(requirement.get("properties"))
+                or set(requirement) - {"id", "role", "properties", "evidence_ids", "clause_ids",
+                                       "resolved_by", "confidence", "source_text",
+                                       "field_instance_ids", "source_scope"}):
+            continue
+        errors, projection = validate_source_scope_binding(
+            scope, all_clauses, cited_clause_ids=expected_citations,
+        )
+        if errors or projection is None:
+            continue
+
+        expected_instances: list[dict[str, Any]] = []
+        verified: list[dict[str, Any]] = []
+        for target in targets:
+            row = by_id[target]
+            instance_id, error = _register_content_instance(
+                expected_instances, {"field_key": f"{role}:{target}"}, role,
+                {"text": row["text"], **properties}, {target}, set(row["evidence_ids"]),
+                by_id, "deterministic ordered source-range binding",
+            )
+            actual = [
+                (order, item) for order, item in enumerate(registry, 1)
+                if isinstance(item, dict) and item.get("role") == role
+                and target in (item.get("clause_ids") or [])
+            ]
+            if error or not instance_id or len(actual) != 1:
+                break
+            order, record = actual[0]
+            expected = {**expected_instances[-1], "order": order}
+            if sha256_json(record) != sha256_json(expected):
+                break
+            verified.append(record)
+        if (len(verified) != len(targets)
+                or [item["id"] for item in verified] != requirement.get("field_instance_ids")):
+            continue
+        executable = {
+            **requirement, "clause_ids": [clause["id"]],
+            "evidence_ids": copy.deepcopy(clause["evidence_ids"]),
+        }
+        binding_sha256 = ordered_scope_binding_sha256(
+            executable, clause, source, projection, resolved["field_list_clause_ids"], verified,
+        )
+        confirmed[key] = {
+            "host": {
+                "id": key, "role": role, "properties": copy.deepcopy(properties),
+                "source_text": clause["text"], "clause_ids": [clause["id"]],
+                "evidence_ids": copy.deepcopy(clause["evidence_ids"]),
+                SCOPED_EXISTING_BINDING: binding_sha256,
+            },
+            "requirement": executable, "instances": verified,
+        }
+    return confirmed
+
+
+def _unbound_ordered_scope_clause_ids(
+    questions: list[dict[str, Any]], rule_spec: dict[str, Any], clauses: list[dict[str, Any]],
+    confirmations: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Do not convert a known ordered range HOLD into a document-wide rule."""
+    by_id = {item["id"]: item for item in clauses}
+    held: set[str] = set()
+    for question in questions:
+        resolution = question.get("source_scope_resolution")
+        candidate_roles = question.get("candidate_roles") or []
+        cid = question.get("clause_id")
+        if (not isinstance(resolution, dict) or cid not in by_id
+                or candidate_roles not in (["cover_field_label"], ["cover_field_value"])
+                or resolution.get("target_status") not in {"target_absent", "semantic_ambiguity"}):
+            continue
+        exact_list_ids = resolution.get("field_list_clause_ids", [])
+        possible_list_ids = resolution.get("candidate_field_list_clause_ids", [])
+        if ((isinstance(exact_list_ids, list) and len(exact_list_ids) == 1 and exact_list_ids[0] in by_id)
+                or (resolution.get("reason") == "ordered_field_list_not_unique"
+                    and isinstance(possible_list_ids, list)
+                    and len({item for item in possible_list_ids if item in by_id}) > 1)):
+            held.add(cid)
+    for rule in rule_spec.get("requirements", []):
+        if (not isinstance(rule, dict) or not _has_external_ordered_scope(rule)
+                or rule.get("id") in confirmations):
+            continue
+        matches = [cid for cid in rule.get("clause_ids", [])
+                   if cid in by_id and by_id[cid]["text"] == rule.get("source_text")]
+        if len(matches) == 1:
+            held.add(matches[0])
+    return sorted(held)
+
+
+_UNBOUND_ORDERED_SCOPE_INSTRUCTION = (
+    "Clauses listed in unbound_ordered_scope_clause_ids describe a known "
+    "ordered field range without a verified target. Keep it unresolved or "
+    "requiring source content/verification; emit no requirement for it, "
+    "including no document-wide style or structure substitute."
+)
+
+
 def build_llm_request(questions: list[dict[str, Any]], clauses: list[dict[str, Any]],
                       evidence_doc: dict[str, Any] | None = None,
                       rule_spec: dict[str, Any] | None = None,
@@ -2376,9 +2618,22 @@ def build_llm_request(questions: list[dict[str, Any]], clauses: list[dict[str, A
         if isinstance(request_defs.get("requirement"), dict):
             request_defs["requirement"].get("properties", {}).pop("field_instance_ids", None)
         request_rule_spec = copy.deepcopy(rule_spec or {})
+        scope_confirmations = (
+            _verified_ordered_scope_confirmations(
+                rule_spec or {}, clauses,
+                (evidence_doc or {}).get("structure_source_document_evidence"),
+            ) if contract_version == HOST_REVIEW_CONTRACT_V3 else {}
+        )
         if isinstance(request_rule_spec, dict):
             request_rule_spec.pop("content_instances", None)
             request_rule_spec.pop("cover_field_instances", None)
+            if isinstance(request_rule_spec.get("requirements"), list):
+                request_rule_spec["requirements"] = [
+                    copy.deepcopy(scope_confirmations[item["id"]]["host"])
+                    if item.get("id") in scope_confirmations else item
+                    for item in request_rule_spec["requirements"] if isinstance(item, dict)
+                    and (not _has_external_ordered_scope(item) or item.get("id") in scope_confirmations)
+                ]
         input_catalog = registered_input_catalog(
             runtime_context, request_rule_spec.get("requirements", []),
         )
@@ -2501,6 +2756,22 @@ def build_llm_request(questions: list[dict[str, Any]], clauses: list[dict[str, A
                 input_catalog=input_catalog,
             )
         }
+        held_scope_clauses = _unbound_ordered_scope_clause_ids(
+            questions, rule_spec or {}, clauses, scope_confirmations,
+        )
+        if held_scope_clauses:
+            request[UNBOUND_ORDERED_SCOPE_CLAUSES] = held_scope_clauses
+            request["instructions"].append(_UNBOUND_ORDERED_SCOPE_INSTRUCTION)
+        if any(SCOPED_EXISTING_BINDING in item
+               for item in request_rule_spec.get("requirements", [])):
+            request["instructions"].append(
+                "An existing candidate marked _scoped_existing_binding_sha256 is confirmation-only. "
+                "Use verify_existing and copy the exact role, properties, and current normative "
+                "clause_ids and evidence_ids with existing_requirement_id. Do not emit the marker, "
+                "source_scope, field_key, source fragments, applicability, prerequisites, or verification. "
+                "Code alone restores the independently verified target scope and field instances. "
+                "Never cite a target STRUCT ID or make this a shared style."
+            )
         if contract_version == HOST_REVIEW_CONTRACT_V2:
             review_properties = request["response_schema"]["properties"]["clause_reviews"]["items"]["properties"]
             request["instructions"].extend([
@@ -2674,7 +2945,10 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
                       response: dict[str, Any], evidence_ids: set[str], *,
                       expected_provenance: dict[str, Any] | None = None,
                       require_provenance: bool = False,
-                      contract_errors: list[str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+                      contract_errors: list[str] | None = None,
+                      structure_target_projection: dict[str, Any] | None = None,
+                      rule_questions: list[dict[str, Any]] | None = None,
+                      ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Validate and merge a complete LLM interpretation with deterministic evidence.
 
     The LLM owns semantic interpretation for an unseen template.  Deterministic
@@ -2704,6 +2978,7 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
         "allowed_transformations": [
             "derive_contract_3_reverse_relation",
             "project_authoritative_existing_requirement_payload",
+            "inherit_current_verified_ordered_existing_scope",
             "project_registered_existing_content_verification",
             "project_registered_source_keyword_constraints",
             "normalize_registered_content_instances",
@@ -2722,6 +2997,18 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
         item.get("id"): item for item in rule_spec.get("requirements", [])
         if isinstance(item, dict) and item.get("id")
     }
+    scope_confirmations = (
+        _verified_ordered_scope_confirmations(rule_spec, clauses, structure_target_projection)
+        if contract_version == HOST_REVIEW_CONTRACT_V3 else {}
+    )
+    existing_requirement_map.update({
+        key: item["host"] for key, item in scope_confirmations.items()
+    })
+    scope_provenance_errors = (
+        validate_response_provenance(response, expected_provenance, require_fresh_origin=True)
+        if isinstance(expected_provenance, dict) and expected_provenance
+        else ["scoped_existing_confirmation_requires_current_request_provenance"]
+    ) if scope_confirmations else []
     projected_response = (
         project_compatibility_indexes(response, clauses)
         if contract_version == HOST_REVIEW_CONTRACT_V3 else response
@@ -2824,6 +3111,12 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
             "derived_view": "clause_reviews[].requirement_indexes",
             "action": "derived_after_contract_validation_for_compatibility_only",
         })
+    scope_relation_errors = scoped_confirmation_relation_errors(
+        projected_response, existing_requirement_map,
+        unbound_clause_ids=_unbound_ordered_scope_clause_ids(
+            rule_questions or [], rule_spec, clauses, scope_confirmations,
+        ),
+    )
     manual_empty_indexes: set[int] = set()
     review_map: dict[str, dict[str, Any]] = {}
     if not isinstance(response, dict) or contract_version not in SUPPORTED_HOST_REVIEW_CONTRACTS:
@@ -3068,6 +3361,10 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
                          "missing_clause_ids": sorted(missing),
                          "unsupported_items": list(unsupported_items or []) + sorted(review_unsupported)},
     }
+    # Hold the cross-check instances in their original registry slots, so
+    # newly registered literals cannot reuse their orders. Unconfirmed target
+    # cells are removed before any execution or compliance projection.
+    confirmed_external_instances: set[str] = set()
     if expected_provenance is not None:
         spec["semantic_review_provenance"] = copy.deepcopy(expected_provenance)
         spec["semantic_review_provenance_valid"] = not any(
@@ -3156,11 +3453,26 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
             existing_requirement_map.get(existing_requirement_id)
             if isinstance(existing_requirement_id, str) else None
         )
+        inherited = (scope_confirmations.get(existing_requirement_id)
+                     if isinstance(existing_requirement_id, str) else None)
         role = item.get("role"); props = item.get("properties")
         clause_ids = set(item.get("clause_ids") or []); cited_evidence = set(item.get("evidence_ids") or [])
         source_scope = item.get("source_scope")
         confidence = item.get("confidence")
-        reasons = []
+        reasons = list(scope_relation_errors.get(item_index, []))
+        if existing_requirement is not None and _has_external_ordered_scope(existing_requirement):
+            reasons.append("scoped_existing_confirmation_no_verified_current_binding")
+        if inherited:
+            reasons.extend(scope_provenance_errors)
+            if contract_errors != []:
+                reasons.append("scoped_existing_confirmation_requires_validated_current_host_contract")
+            for record in inherited["instances"]:
+                current = [value for value in spec["content_instances"]
+                           if isinstance(value, dict) and value.get("id") == record["id"]]
+                if record["id"] in confirmed_external_instances:
+                    reasons.append("scoped_existing_confirmation_target_already_bound")
+                elif len(current) != 1 or sha256_json(current[0]) != sha256_json(record):
+                    reasons.append("scoped_existing_confirmation_target_instance_changed")
         if not role or not isinstance(props, dict):
             reasons.append("missing_role_or_properties")
         else:
@@ -3175,7 +3487,7 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
             if cid in clause_map and diagnose_source_scope_reference(clause_map[cid], clauses)
         ]
         if (role in CONTENT_INSTANCE_ROLES and scope_reference_clause_ids
-                and source_scope is None):
+                and source_scope is None and not inherited):
             reasons.append("source_scope_binding_required_for_referenced_content")
         if source_scope is not None:
             if role not in CONTENT_INSTANCE_ROLES:
@@ -3235,6 +3547,22 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
         if reasons:
             conflicts.append({"type": "llm_contract", "reason": reasons, "response": item})
             audit.append({"accepted": False, "reason": reasons, "response": item}); continue
+        if inherited:
+            # Keep only normative citations in the compliance graph. The
+            # verified target IDs remain in the separate execution selector.
+            req = copy.deepcopy(inherited["requirement"])
+            spec["requirements"].append(req)
+            confirmed_external_instances.update(record["id"] for record in inherited["instances"])
+            accepted_indexes.add(item_index)
+            emitted_requirement_ids.add(req["id"])
+            audit.append({
+                "accepted": True, "response_index": item_index, "role": role,
+                "requirement_ids": [req["id"]], "reused_existing_requirement": True,
+                "inherited_scope_binding_sha256": inherited["host"][SCOPED_EXISTING_BINDING],
+                "normative_clause_ids": sorted(clause_ids),
+                "normative_evidence_ids": sorted(cited_evidence),
+            })
+            continue
         field_instance_ids: list[str] = []
         if role in CONTENT_INSTANCE_ROLES and source_scope is None:
             instance_id, instance_error = _register_content_instance(
@@ -3600,6 +3928,13 @@ def merge_llm_primary(source: Path, rule_spec: dict[str, Any], clauses: list[dic
         if role not in shared_content_conflicts:
             _deep_overlay(spec["roles"].setdefault(role, {}), props)
 
+    spec["content_instances"] = [
+        item for item in spec["content_instances"]
+        if not (isinstance(item, dict) and item.get("id") not in confirmed_external_instances
+                and isinstance(item.get("clause_ids"), list)
+                and any(isinstance(cid, str) and cid.startswith("STRUCT-")
+                        for cid in item["clause_ids"]))
+    ]
     isolated_projections = _isolate_reviewed_rule_projections(
         spec, rule_spec, clause_map, review_map, accepted_indexes,
         top_level_key_by_role,
@@ -4065,6 +4400,12 @@ def _build_host_review_chunks(
             [], chunk, chunk_evidence, chunk_rule_spec, "full",
             contract_version=str(full_request.get("contract_version") or HOST_REVIEW_CONTRACT_V2),
         )
+        held_clause_ids = sorted({item["id"] for item in chunk} & set(
+            full_request.get(UNBOUND_ORDERED_SCOPE_CLAUSES, [])
+        ))
+        if held_clause_ids:
+            chunk_request[UNBOUND_ORDERED_SCOPE_CLAUSES] = held_clause_ids
+            chunk_request["instructions"].append(_UNBOUND_ORDERED_SCOPE_INSTRUCTION)
         if isinstance(full_request.get("runtime_context"), dict):
             chunk_request["runtime_context"] = copy.deepcopy(full_request["runtime_context"])
         case_id = full_request.get("case_id")
@@ -5178,7 +5519,9 @@ def _analyse(args: argparse.Namespace) -> int:
                                                        {e["id"] for e in evidence["evidence"]},
                                                        expected_provenance=expected_provenance,
                                                        require_provenance=args.strict_provenance,
-                                                       contract_errors=supplied_contract_errors)
+                                                       contract_errors=supplied_contract_errors,
+                                                       structure_target_projection=structure_target_projection,
+                                                       rule_questions=rule_questions)
             questions = [{"question_id": f"Q{i+1:04d}", "question": "该条款证据不足，需要人工确认",
                           "clause_id": cid, "source_text": next((c["text"] for c in clauses if c["id"] == cid), ""),
                           "candidate_roles": ["unknown"],
@@ -5335,6 +5678,13 @@ def _analyse(args: argparse.Namespace) -> int:
             "sha256": _sha256(out / "template-reconciliation.json"),
         },
     })
+    verified_scope_receipts = {
+        item["requirement_ids"][0]: item["inherited_scope_binding_sha256"]
+        for item in audit
+        if item.get("accepted") is True and "inherited_scope_binding_sha256" in item
+    }
+    if verified_scope_receipts:
+        extraction_manifest[VERIFIED_ORDERED_SCOPE_BINDINGS] = verified_scope_receipts
     write_json(out / "extraction-manifest.json", extraction_manifest)
     print(json.dumps({"status": spec["status"], "requirements": len(spec["requirements"]),
                       "questions": len(questions), "conflicts": len(conflicts), "valid": not errors,

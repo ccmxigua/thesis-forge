@@ -14,6 +14,68 @@ from typing import Any
 from semantic_contract import sha256_json
 
 
+SCOPED_EXISTING_BINDING = "_scoped_existing_binding_sha256"
+UNBOUND_ORDERED_SCOPE_CLAUSES = "unbound_ordered_scope_clause_ids"
+_SCOPED_CONFIRMATION_FIELDS = {
+    "existing_requirement_id", "role", "properties", "clause_ids", "evidence_ids",
+    "confidence", "reason",
+}
+
+
+def scoped_confirmation_relation_errors(
+    response: dict[str, Any], existing_map: dict[str, dict[str, Any]], *,
+    unbound_clause_ids: list[str] | None = None,
+) -> dict[int, list[str]]:
+    """A verified ordered occurrence is confirm-only, never a new/global style."""
+    scoped = {
+        reference: candidate for reference, candidate in existing_map.items()
+        if SCOPED_EXISTING_BINDING in candidate
+    }
+    holds = _id_set(unbound_clause_ids) or set()
+    if not scoped and not holds:
+        return {}
+    rows = response.get("requirements")
+    if not isinstance(rows, list):
+        return {}
+    reviews = response.get("clause_reviews")
+    reviews = reviews if isinstance(reviews, list) else []
+    results: dict[int, list[str]] = {}
+    for index, item in enumerate(rows):
+        if not isinstance(item, dict):
+            continue
+        clause_ids = _id_set(item.get("clause_ids")) or set()
+        if clause_ids & holds:
+            results[index] = ["scoped_existing_confirmation_requires_verified_selector",
+                              "ordered_scope_target_unavailable"]
+            continue
+        allowed_ids = {
+            reference for reference, candidate in scoped.items()
+            if clause_ids & (_id_set(candidate.get("clause_ids")) or set())
+        }
+        reference = item.get("existing_requirement_id")
+        if not isinstance(reference, str) or reference not in scoped:
+            if allowed_ids:
+                results[index] = ["scoped_existing_confirmation_requires_verified_selector"]
+            continue
+        errors: list[str] = []
+        if response.get("contract_version") != "3.0":
+            errors.append("scoped_existing_confirmation_requires_current_contract")
+        if allowed_ids != {reference}:
+            errors.append("scoped_existing_confirmation_not_unique_for_clause")
+        matches = [entry for entry in reviews if isinstance(entry, dict)
+                   and isinstance(entry.get("clause_id"), str)
+                   and entry["clause_id"] in clause_ids]
+        if (len(clause_ids) != 1 or len(matches) != 1
+                or matches[0].get("classification") != "verify_existing"):
+            errors.append("scoped_existing_confirmation_requires_verify_existing")
+        if sum(1 for candidate in rows if isinstance(candidate, dict)
+               and candidate.get("existing_requirement_id") == reference) != 1:
+            errors.append("scoped_existing_confirmation_duplicate_selector")
+        if errors:
+            results[index] = errors
+    return results
+
+
 def normalized_source_text(text: Any) -> str:
     value = unicodedata.normalize("NFKC", str(text or ""))
     value = re.sub(r"\s+", "", value)
@@ -42,8 +104,14 @@ def existing_reference_errors(
     if not isinstance(existing, dict):
         return ["unknown_existing_requirement_id"]
     errors: list[str] = []
+    scoped = SCOPED_EXISTING_BINDING in existing
+    if scoped:
+        if not re.fullmatch(r"[0-9a-f]{64}", str(existing[SCOPED_EXISTING_BINDING])):
+            errors.append("scoped_existing_confirmation_binding_invalid")
+        if set(item) - _SCOPED_CONFIRMATION_FIELDS:
+            errors.append("scoped_existing_confirmation_cannot_change_binding")
     if item.get("role") != existing.get("role") or (
-        check_properties and item.get("properties") != existing.get("properties")
+        (check_properties or scoped) and item.get("properties") != existing.get("properties")
     ):
         errors.append("existing_requirement_payload_mismatch")
     clause_ids = _id_set(item.get("clause_ids"))

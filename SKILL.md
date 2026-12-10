@@ -64,8 +64,12 @@ report the missing capability rather than claim universal execution.
    Before remote work proceeds, [protect the prepared run and its exact repair
    package on a separately retained private store](docs/durable-checkpoint.md).
    The normal generation command refuses an unprotected case. Do not treat a
-   second workspace folder as durable. If no verified store is available, stop
-   before spending quota; do not replace a missing case or reset the budget.
+   second workspace folder as durable. Without a verified retained store, follow
+   the expressly authorized [manual Google Drive handoff](docs/manual-drive-checkpoint.md)
+   or stop before spending quota. Drive holds immutable capsules, never the live
+   database. A manual writer requires the steward's upload/readback receipt for
+   every pending charge and outcome; no receipt, no continuation. Neither route
+   replaces a missing case or resets the budget.
 3. Read **all** packets named by `review/requirements/host-agent-review-manifest.json`
    and `llm-request-chunks.json`. Write each declarative response to the exact
    `batch.response_filename`. Checkpoint accepted response batches before handing off. Use the current conversation's model; do not

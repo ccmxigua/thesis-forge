@@ -48,8 +48,9 @@ def initialize_campaign(campaign: Path) -> dict:
     campaign=Path(campaign);campaign.mkdir(parents=True,exist_ok=True)
     with _locked(campaign) as path:
         if path.exists():return _validate(strict_json_read(path))
-        from durable_checkpoint import MARK
-        if os.path.lexists(campaign/MARK):raise ValueError('protected_campaign_ledger_missing: restore the exact head, never initialize')
+        from durable_checkpoint import MARK, MANUAL_ENROLLMENT
+        if any(os.path.lexists(campaign/n) for n in (MARK,MANUAL_ENROLLMENT)):
+            raise ValueError('protected_campaign_ledger_missing: restore the exact head, never initialize')
         state={'schema_version':'thesis-validation-budget/v1','campaign_id':str(uuid.uuid4()),'limits':dict(LIMITS),'operations':{}}
         atomic_json(path,state);return state
 
@@ -71,11 +72,25 @@ def read_budget(campaign: Path) -> dict:
 def _write_operation(path: Path, state: dict) -> None:
     # Called under the existing exclusive campaign lock. Write through the
     # complete protected state BEFORE granting any budgeted side effect.
-    from durable_checkpoint import MARK, refresh_locked
+    from durable_checkpoint import MARK, MANUAL_ENROLLMENT, refresh_locked
+    if os.path.lexists(path.parent / MANUAL_ENROLLMENT) and not os.path.lexists(path.parent / MARK):
+        raise ValueError('manual_enrollment_requires_authoritative_recovery')
     if os.path.lexists(path.parent / MARK):
         data=(strict_json_dumps(state,indent=2,sort_keys=True)+'\n').encode('utf-8')
         refresh_locked(path.parent,data)
     atomic_json(path,state)
+
+
+def reservation_block_reason(state: dict, candidate_id: str, kind: str) -> str | None:
+    charged=[op for op in state['operations'].values() if op['outcome']!='not_executed']
+    candidates={op['candidate_id'] for op in charged if op['kind']=='candidate'}
+    reason=None
+    if kind=='candidate':
+        if candidate_id in candidates:reason='candidate_already_reserved'
+        elif len(candidates)>=LIMITS['candidate']:reason='candidate_limit_reached'
+    elif candidate_id not in candidates:reason='candidate_not_reserved'
+    elif sum(op['candidate_id']==candidate_id and op['kind']==kind for op in charged)>=LIMITS[kind]:reason=f'{kind}_limit_reached'
+    return reason
 
 
 def reserve_operation(campaign: Path,candidate_id: str,kind: str,operation_id: str) -> dict:
@@ -91,14 +106,7 @@ def reserve_operation(campaign: Path,candidate_id: str,kind: str,operation_id: s
             old=ops[operation_id]
             if old['candidate_id']!=candidate_id or old['kind']!=kind:raise ValueError('operation identity conflict')
             return {'status':old['outcome'],'can_execute':False,'operation_id':operation_id,'replayed':True}
-        charged=[op for op in ops.values() if op['outcome']!='not_executed']
-        candidates={op['candidate_id'] for op in charged if op['kind']=='candidate'}
-        reason=None
-        if kind=='candidate':
-            if candidate_id in candidates:reason='candidate_already_reserved'
-            elif len(candidates)>=LIMITS['candidate']:reason='candidate_limit_reached'
-        elif candidate_id not in candidates:reason='candidate_not_reserved'
-        elif sum(op['candidate_id']==candidate_id and op['kind']==kind for op in charged)>=LIMITS[kind]:reason=f'{kind}_limit_reached'
+        reason=reservation_block_reason(state,candidate_id,kind)
         if reason:return {'status':'blocked','can_execute':False,'reason':reason}
         ops[operation_id]={'candidate_id':candidate_id,'kind':kind,'outcome':'reserved','evidence':{}}
         _write_operation(path,state)
@@ -125,10 +133,16 @@ def main():
     p.add_argument('--candidate-id');p.add_argument('--kind',choices=sorted(KINDS));p.add_argument('--operation-id');p.add_argument('--outcome',choices=sorted(OUTCOMES-{'reserved'}));p.add_argument('--evidence',type=Path)
     p.add_argument('--local-only',action='store_true',help='explicit single-host exception for an unprotected campaign')
     a=p.parse_args()
-    if a.command in ('reserve','record') and not a.local_only:
-        from durable_checkpoint import read_marker
+    if a.command in ('reserve','record'):
+        from durable_checkpoint import MARK, MANUAL_ENROLLMENT, read_marker
         try:
-            read_marker(a.campaign)
+            if os.path.lexists(a.campaign/MANUAL_ENROLLMENT) and not os.path.lexists(a.campaign/MARK):
+                raise ValueError('manual_enrollment_requires_authoritative_recovery')
+            if not a.local_only or os.path.lexists(a.campaign/MARK):
+                m=read_marker(a.campaign)
+                if m['plan'].get('checkpoint_mode'):
+                    from manual_drive_checkpoint import active
+                    active()
         except (ValueError,KeyError,TypeError,OSError) as exc:
             print(strict_json_dumps({'status':'blocked','reason':'durable_checkpoint_required','detail':str(exc),'can_execute':False}))
             return 2

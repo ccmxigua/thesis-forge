@@ -103,3 +103,11 @@ engineering conversation or model CLI as an implicit execution backend.
 Record three separate outcomes: source delivery, installed/loaded skill, and
 an actual current-conversation run. None implies the other two. WPS scoped
 acceptance is distinct from the unchanged formal Word release gate.
+
+
+### Manual Google Drive handoff (opt-in)
+
+Use [manual Drive recovery](manual-drive-checkpoint.md) when the owner has
+approved a private Drive folder and a single independently retained steward
+journal instead of running an online persistent vault. The workflow does not
+grant authorization to take another attempt or write back a formal thesis.

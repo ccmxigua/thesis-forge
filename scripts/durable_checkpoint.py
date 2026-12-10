@@ -21,8 +21,10 @@ from semantic_contract import canonical_json, strict_json_loads, strict_json_rea
 from validation_budget import _locked, atomic_json
 
 MARK = '.durable-checkpoint.json'
+MANUAL_ENROLLMENT = '.manual-drive-enrolled.json'
 DB = 'thesis-checkpoints.sqlite3'
 CHUNK = 1024 * 1024
+PORTABLE_ARCHIVE_ID = 0x54484350
 
 
 def digest(data):
@@ -74,6 +76,8 @@ def database(store, *, create=False, write=False):
           and not fp.stat().st_mode & 0o077, 'durable_database_unavailable')
     with closing(sqlite3.connect(fp.as_uri() + ('?mode=rw' if write else '?mode=ro'), uri=True,
                                  timeout=8)) as db:
+        check(db.execute('PRAGMA application_id').fetchone()!=(PORTABLE_ARCHIVE_ID,),
+              'portable_archive_is_not_a_working_vault')
         if write:
             db.execute('PRAGMA synchronous=FULL')
             db.execute('BEGIN IMMEDIATE')
@@ -109,7 +113,7 @@ def collect(plan):
     root = Path(plan['root'])
     files = {}
     dirs = {}
-    skip = {plan['campaign']+'/'+MARK, plan['campaign']+'/.budget.lock'}
+    skip = {plan['campaign']+'/'+n for n in (MARK, MANUAL_ENROLLMENT, '.budget.lock')}
     def visit(p):
         name=relative(p.relative_to(root).as_posix())
         st=p.lstat()
@@ -224,6 +228,12 @@ def put_blob(db, p, override=None):
 def publish(plan, store, prior, ledger, *, override=None, adoption=None):
     root=Path(plan['root']); campaign=root/plan['campaign']; lp=plan['campaign']+'/validation-budget.json'
     cid=plan['campaign_id']
+    staged=override if override is not None else ledger
+    manual=None
+    if plan.get('checkpoint_mode'):
+        from manual_drive_checkpoint import MODE, before_publish
+        check(plan['checkpoint_mode']==MODE,'unsupported_checkpoint_mode')
+        manual, transition=before_publish(plan,store,prior,ledger,staged)
     with database(store,create=prior is None,write=True) as db:
         registered=db.execute('SELECT campaign FROM project WHERE root=?',(plan['root'],)).fetchone()
         if prior is None:
@@ -238,14 +248,13 @@ def publish(plan, store, prior, ledger, *, override=None, adoption=None):
             if adoption:
                 check(override is None and plan['sealed']==old['plan']['sealed']+[prior]
                       and old['plan']['run_id']==adoption['from_run']
-                      and all(old['plan'][k]==plan[k] for k in ('root','campaign','campaign_id')),
+                      and all(old['plan'].get(k)==plan.get(k) for k in ('root','campaign','campaign_id','checkpoint_mode')),
                       'invalid_transition_binding')
             else:
                 check(old['plan']==plan,'ledger_or_binding_drift')
         files,dirs=collect(plan)
         if old:
             check(not set(old['files']).difference(files),'previously_retained_member_missing')
-        staged=override if override is not None else ledger
         code=check_bindings(plan,staged,files)
         members={n:[put_blob(db,root/n,staged if n==lp else None),st[-1]] for n,st in files.items()}
         if adoption:
@@ -268,6 +277,8 @@ def publish(plan, store, prior, ledger, *, override=None, adoption=None):
     # No write/reservation is acknowledged until a separate connection sees the new head and bytes.
     with database(store) as db:
         h,seen=head(db,cid);check(h==new,'durable_readback_failed');blob(db,seen['ledger_sha256'])
+    if manual:
+        manual.handoff(store,new,rec,*transition)
     atomic_json(campaign/MARK, {'store':str(store),'plan':plan,'head':new});dir_sync(campaign)
     return public(new,rec)
 
@@ -334,13 +345,24 @@ def make_plan(case_root,store,campaign,work_dir,runtime_archive,campaign_id,run_
 
 
 def protect(*,case_root,store,campaign,work_dir,runtime_archive,campaign_id,run_id,
-            runtime_sha256,ledger_sha256,confirmed_private_durable_store,include=()):
-    check(confirmed_private_durable_store,'separate_private_storage_must_be_confirmed')
+            runtime_sha256,ledger_sha256,confirmed_private_durable_store,include=(),checkpoint_mode=None):
+    check(confirmed_private_durable_store or checkpoint_mode,'separate_private_storage_must_be_confirmed')
     plan=make_plan(case_root,store,campaign,work_dir,runtime_archive,campaign_id,run_id,runtime_sha256,include)
+    if checkpoint_mode:
+        plan['checkpoint_mode']=checkpoint_mode
     camp=Path(campaign).resolve();store=Path(store).resolve()
     with _locked(camp) as lp:
-        check(not (camp/MARK).exists(),'campaign_already_protected')
+        check(not os.path.lexists(camp/MARK),'campaign_already_protected')
         ledger=lp.read_bytes();check(digest(ledger)==ledger_sha256,'ledger_pin_mismatch')
+        if checkpoint_mode:
+            from manual_drive_checkpoint import MODE, before_publish
+            check(checkpoint_mode==MODE,'unsupported_checkpoint_mode')
+            before_publish(plan,store,None,ledger,ledger)
+            check(not os.path.lexists(camp/MANUAL_ENROLLMENT),'manual_campaign_already_enrolled')
+            atomic_json(camp/MANUAL_ENROLLMENT, {'campaign_id':campaign_id,'mode':checkpoint_mode})
+            dir_sync(camp)
+        else:
+            check(not os.path.lexists(camp/MANUAL_ENROLLMENT),'manual_campaign_cannot_rebind_as_posix')
         return publish(plan,store,None,ledger)
 
 
@@ -380,6 +402,8 @@ def adopt_run(*,campaign,campaign_id,from_run,expected_head,ledger_sha256,work_d
               and not (work/'candidate/review.docx').exists(), 'not_a_fresh_same_source_preparation')
         confirm_preparation(work,run_id)
         plan['sealed']=old['sealed']+[expected_head]
+        if old.get('checkpoint_mode'):
+            plan['checkpoint_mode']=old['checkpoint_mode']
         return publish(plan,store,expected_head,ledger,adoption={'from_run':from_run,'to_run':run_id,
                        'external_authorization_ref':authorization_ref})
 
@@ -399,8 +423,12 @@ def require_protected_work(work, *, local_only=False):
     cfg=strict_json_read(Path(work)/'current-session.json')
     campaign=Path(cfg['campaign'])
     if local_only and not os.path.lexists(campaign/MARK):
+        check(not os.path.lexists(campaign/MANUAL_ENROLLMENT),'manual_enrollment_requires_authoritative_recovery')
         return
     marker=read_marker(campaign);plan=marker['plan']
+    if plan.get('checkpoint_mode'):
+        from manual_drive_checkpoint import active
+        active()
     check(plan['run_id']==cfg['run_id'] and plan['campaign_id']==cfg['campaign_id']
           and Path(plan['root'])/relative(plan['work'])==work,'run_not_in_durable_checkpoint')
 
@@ -489,6 +517,12 @@ def restore(*,store,campaign_id,run_id,expected_head,case_root,recover_interrupt
             else:
                 check(h==expected_head,'not_latest_trusted_checkpoint')
             plan=r['plan']
+            manual=None
+            if plan.get('checkpoint_mode'):
+                from manual_drive_checkpoint import active
+                manual=active()
+                manual.check_prior(plan,store,h)
+                check(manual.retirement_ref and not recover_interrupted,'manual_restore_requires_witnessed_takeover')
             check(run_id==plan['run_id'] and str(destination)==plan['root']
                   and destination.parent.resolve(strict=True)==destination.parent,'run_or_original_mount_mismatch')
             check(not os.path.lexists(destination),'target_must_not_exist')
@@ -513,12 +547,17 @@ def restore(*,store,campaign_id,run_id,expected_head,case_root,recover_interrupt
             db.execute('INSERT INTO snapshot VALUES (?,?)',(fresh,raw))
             changed=db.execute('UPDATE latest SET head=? WHERE campaign=? AND head=?',(fresh,campaign_id,h))
             check(changed.rowcount==1,'restore_ownership_race')
+        if manual:
+            manual.handoff(store,fresh,new_record,'TAKEOVER',None)
         # Reopen after COMMIT; serialize publication against another restoring
         # host. An interruption does not return ownership to the previous host.
         with database(store,write=True) as db:
             current,seen=head(db,campaign_id)
             check(current==fresh and seen==new_record,'restore_owner_changed_before_publication')
             atomic_json(stage/plan['campaign']/MARK,{'store':str(store),'plan':plan,'head':fresh})
+            if manual:
+                atomic_json(stage/plan['campaign']/MANUAL_ENROLLMENT,
+                            {'campaign_id':campaign_id,'mode':plan['checkpoint_mode']})
             for n in sorted(r['dirs'], key=lambda n:len(Path(n).parts),reverse=True):
                 dir_sync(stage/relative(n))
             install_restored_files(stage,destination)

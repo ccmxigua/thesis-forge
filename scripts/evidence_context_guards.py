@@ -34,6 +34,34 @@ _DIRECT_NORMATIVE_PROHIBITION = re.compile(
     r"(?:不要|不应|不宜)(?=\s*(?:使用|用|出现|包括|包含|插入|放置|列出|打印|书写|加上|加))"
 )
 _REFERENCE_AUTHOR_TITLE_SEPARATOR = re.compile(r"^([^\.．。]{1,60})[\.．。]\s*(?=\S)")
+_PARENTHESIZED_ITEM = re.compile(r"^\(\s*([1-9][0-9]?)\s*\)\s*")
+_REFERENCE_TYPE_MARKER = re.compile(r"\[\s*(?:[ABCDGJKMNPQRSZ]|DB|CP|DS|EB|OL)(?:\s*/\s*OL)?\s*\]", re.I)
+_STRUCTURAL_LIST_ITEM = re.compile(
+    r"^(?P<topic>[^、,:;.!?。“”《》()\[\]]{1,40}?)(?:的)?(?:内容|组成|结构|栏目|部分)"
+    r"\s*(?:包括|包含|涵盖)\s*[^、,:;.!?]{1,80}[、,]\s*[^\s、,:;.!?]"
+)
+_WRITING_ACTION = r"(?:编写|撰写|编排|排版|编制)"
+_PRESCRIPTIVE_INTRO_SUFFIX = (
+    r"(?:必须|须|应(?:当)?)\s*(?:遵循|遵照|遵守|符合|满足)\s*(?:以下|下列)"
+    r"\s*(?:原则|要求|规定|规则|标准)"
+)
+_SECTION_ORDINAL = re.compile(r"^\d{1,2}[.、]\s*")
+_SAMPLE_SCOPE_ORDINAL = r"(?:[0-9]{1,2}|[〇零一二三四五六七八九十百两]{1,6})"
+_SAMPLE_SCOPE_HEADING_PREFIX = re.compile(
+    rf"^(?:{_SAMPLE_SCOPE_ORDINAL}[.、]|\(\s*{_SAMPLE_SCOPE_ORDINAL}\s*\))\s*"
+)
+_SCOPE_DISCLAIMER = re.compile(
+    r"(?:仅|只)\s*(?:供|作(?:为)?|用作|用于)|不\s*(?:作(?:为)?|属于|适用(?:于)?)"
+)
+_FORWARD_SCOPE_SUBJECT = r"(?:以下|下列|下面|本节|本页|本部分)(?:内容|各项|各条|条目)?\s*(?:均|都)?\s*"
+_REFERENCE_EXAMPLE_SCOPE = re.compile(
+    r"^(?:附录(?:\s*[A-Z0-9一二三四五六七八九十]+)?\s*:\s*)?"
+    rf"(?:{_FORWARD_SCOPE_SUBJECT}(?:为|是|列出|列示|作为)\s*)?"
+    r"(?:参考文献|(?:在学期间)?发表(?:的)?(?:论文|成果)|科研成果)"
+    r"\s*(?:的)?(?:格式)?\s*(?:示例|范例|样例)(?=$|\s*[,。;:])"
+)
+_FORWARD_SCOPE_PREFIX = re.compile(rf"^{_FORWARD_SCOPE_SUBJECT}")
+_MAX_STRUCTURAL_LIST_ORDINAL = 12
 _APPENDIX_HEADING = re.compile(r"^\s*附录\s*[A-ZＡ-Ｚ0-9一二三四五六七八九十]+\s*$", re.I)
 _EDUCATION_ENTRY = re.compile(r"^\s*(?:\d{4}|YYYY-MM).*(?:大学|学士|硕士|博士|学位)")
 
@@ -75,6 +103,135 @@ def _numbered_reference_citation(text: str) -> bool:
     return bool(lead_in and not _has_normative_marker(lead_in))
 
 
+def _normalized_paragraph(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def _body_paragraph_span(clause: dict[str, Any]) -> tuple[int, int, str, str] | None:
+    """Use source-bound body paragraph evidence, not flattened order or table cells."""
+    location = clause.get("location")
+    span = clause.get("source_span")
+    if (
+        clause.get("source_kind") != "paragraph" or not isinstance(location, dict)
+        or location.get("part") != "document" or not isinstance(span, dict)
+        or span.get("location") != location
+    ):
+        return None
+    index, offset, text = location.get("child_index"), span.get("start_offset"), span.get("text")
+    paragraph = clause.get("source_text_full")
+    if (
+        type(index) is not int or index < 0 or type(offset) is not int or offset < 0
+        or not isinstance(text, str) or not isinstance(paragraph, str)
+    ):
+        return None
+    return index, offset, _normalized_paragraph(text), _normalized_paragraph(paragraph)
+
+
+def _prescriptive_lead_in(exact: str, paragraph: str, topic: str) -> bool:
+    # A positive writing instruction must name the same topic. A permissive
+    # prefix would absorb negations in “不是必须” or a directive on another topic.
+    target = re.escape(topic)
+    writing = rf"(?:{target}(?:的)?\s*{_WRITING_ACTION}|{_WRITING_ACTION}\s*{target})"
+    if not re.fullmatch(rf"{writing}\s*{_PRESCRIPTIVE_INTRO_SUFFIX}", exact):
+        return False
+    if not paragraph.endswith(":"):
+        return False
+    statement = paragraph[:-1].rstrip()
+    if not statement.endswith(exact):
+        return False
+    prior = statement[:-len(exact)].rstrip()
+    # The exact instruction must end this paragraph. Earlier sentences can
+    # only provide same-topic context, not establish a sample/other scope.
+    if not prior:
+        return True
+    if not prior.endswith(("。", ";")):
+        return False
+    return all(
+        _SECTION_ORDINAL.sub("", fragment.strip()).startswith(topic)
+        and not _SCOPE_DISCLAIMER.search(fragment)
+        for fragment in re.split(r"[。;]", prior)
+        if fragment.strip()
+    )
+
+
+def _opens_sample_scope(paragraph: str) -> bool:
+    """Recognize an explicit sample heading or forward exclusion, not mere proximity."""
+    paragraph = _SAMPLE_SCOPE_HEADING_PREFIX.sub("", paragraph)
+    forward = _FORWARD_SCOPE_PREFIX.match(paragraph)
+    return bool(
+        _REFERENCE_EXAMPLE_SCOPE.match(paragraph)
+        or (forward and _SCOPE_DISCLAIMER.match(paragraph, forward.end()))
+    )
+
+
+def _whole_prescriptive_item(exact: str, paragraph: str) -> bool:
+    return (
+        paragraph.rstrip(" :;。") == exact.rstrip(" :;。")
+        and not _REFERENCE_TYPE_MARKER.search(paragraph)
+        and not _SCOPE_DISCLAIMER.search(paragraph)
+    )
+
+
+def _inside_prescriptive_structural_list(clause: dict[str, Any], clauses: list[dict[str, Any]]) -> bool:
+    """A local enumeration can establish scope without a modal in every item.
+
+    Require a real same-topic instruction plus a contiguous native sequence.
+    Square-bracket numbering and local citations are never eligible for this
+    fallback. A numbered fragment cannot confer scope past more text in its
+    own paragraph, which may contain a sample or other source boundary.
+    """
+    current = _body_paragraph_span(clause)
+    if not current or current[1] != 0:
+        return False
+    index, _, text, paragraph = current
+    if not _whole_prescriptive_item(text, paragraph):
+        return False
+    item = _PARENTHESIZED_ITEM.match(text)
+    structure = _STRUCTURAL_LIST_ITEM.match(text[item.end():]) if item else None
+    if not structure:
+        return False
+    ordinal = int(item[1])
+    if ordinal > _MAX_STRUCTURAL_LIST_ORDINAL or index < ordinal:
+        return False
+
+    lead_index = index - ordinal
+    topic = structure["topic"].strip()
+    if not topic:
+        return False
+    siblings: dict[int, list[str]] = {}
+    has_lead = False
+    for candidate in clauses:
+        bound = _body_paragraph_span(candidate)
+        if not bound:
+            continue
+        candidate_index, offset, exact, paragraph = bound
+        # An explicit sample heading or exclusion in the immediately preceding
+        # body paragraph cannot be overwritten by matching wording in a sample.
+        if candidate_index == lead_index - 1 and _opens_sample_scope(paragraph):
+            return False
+        if candidate_index == lead_index and _prescriptive_lead_in(exact, paragraph, topic):
+            has_lead = True
+        elif (
+            lead_index < candidate_index < index and offset == 0
+            and _whole_prescriptive_item(exact, paragraph)
+        ):
+            siblings.setdefault(candidate_index, []).append(exact)
+    if not has_lead:
+        return False
+    for number in range(1, ordinal):
+        entries = siblings.get(lead_index + number, [])
+        if len(entries) != 1:
+            return False
+        sibling = entries[0]
+        marker = _PARENTHESIZED_ITEM.match(sibling)
+        if (
+            not marker or int(marker[1]) != number or _numbered_reference_citation(sibling)
+            or not (_has_normative_marker(sibling) or _STRUCTURAL_LIST_ITEM.match(sibling[marker.end():]))
+        ):
+            return False
+    return True
+
+
 def sample_content_guard(
     clause: dict[str, Any], clauses: list[dict[str, Any]] | None = None,
 ) -> dict[str, str] | None:
@@ -85,8 +242,8 @@ def sample_content_guard(
     placeholder education/publication entry is not, by itself, a formatting
     requirement.  This guard is deliberately narrow and fail-open for
     ambiguous prose: it only fires when bounded source context identifies a
-    known sample-content section and the cited clause has no explicit
-    normative marker.
+    known sample-content section and the cited clause has neither direct
+    normative wording nor a verified local prescriptive enumeration.
 
     The result is metadata for an audit/normalization layer; it never invents
     a replacement requirement.
@@ -115,7 +272,7 @@ def sample_content_guard(
                 "kind": "numbered_bibliography_entry",
                 "reason": SAMPLE_CONTENT_REASON,
             }
-        if _has_normative_marker(text):
+        if _has_normative_marker(text) or _inside_prescriptive_structural_list(clause, clauses or []):
             return None
         return {
             "kind": "numbered_bibliography_entry",

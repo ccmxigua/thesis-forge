@@ -6,6 +6,8 @@
 
 `python scripts/skill_bundle.py build --output /absolute/thesis-skill.zip` 生成显式资源清单和逐文件 SHA256；解包后独立校验。`scripts/skill_runtime.py --request docx` 只读检查依赖及工具版本，不调用模型、不生成或渲染文档。运行依赖固定在 `requirements-runtime.txt`，实测 Python 3.12/Linux。安装及验收边界见 [安装说明](docs/install-dot.md)。源码交付、个人 skill 安装、当前会话真实运行分别记录。
 
+**1.0.4-rc.13：** 当前会话可以确认从同一份已核论文 DOCX 中唯一定位的封面字段范围。校方规范引用和论文单元格定位分开绑定；多张相似表格、来源不一致或目标经独立组装而成为另一份文件时，不猜选、不改成全文规则。[适用范围与验收边界](docs/ordered-cover-scope-confirmation.md)。
+
 ## 普通 agent 对话使用（默认入口）
 
 让能读写文件、执行 Python 的 agent 加载本仓库 [SKILL.md](SKILL.md)，提供学校要求文件和论文源文件即可。下列步骤由 agent 执行，用户不必配置模型参数：

@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.12",
+  "version": "1.0.4-rc.13",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -36,6 +36,7 @@
     "docs/native-review-output-limits.md",
     "docs/nonblocking-source-guidance.md",
     "docs/pdf-glyph-integrity.md",
+    "docs/ordered-cover-scope-confirmation.md",
     "docs/pending-source-work.md",
     "docs/pending-verification-classification-retry.md",
     "docs/permission-failure-diagnostics.md",
@@ -342,6 +343,7 @@
     "tests/test_closed_uniform_table_atom.py",
     "tests/test_semantic_review_request_bridge.py",
     "tests/test_source_table_contract.py",
+    "tests/test_scoped_existing_confirmation.py",
     "tests/test_scoped_text_color.py",
     "tests/test_spacing_audit_precedence.py",
     "tests/test_startup_readiness.py",

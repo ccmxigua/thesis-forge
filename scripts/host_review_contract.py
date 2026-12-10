@@ -29,7 +29,8 @@ from source_obligation_compiler import (
     compile_explicit_keyword_count_range,
     compile_keyword_source_constraints,
     has_explicit_keyword_count_signal,
-    source_text_candidates,
+    keyword_source_scope,
+    keyword_scope_is_required,
     exact_clause_source_text,
     materialize_complete_abstract_source_constraints,
     materialize_source_keyword_constraints,
@@ -812,26 +813,12 @@ def _abstract_obligation_gaps(
 def _keyword_obligation_gaps(
     clause: dict[str, Any], requirements: list[dict[str, Any]], indexes: list[int],
 ) -> list[str]:
-    candidates = source_text_candidates(clause)
-    exact_text = candidates[0] if candidates else ""
-    keyword_subject = re.compile(r"关键词|关键字|\bkey\s*words?\b", re.I)
-    obligation_text = exact_text
-    if not keyword_subject.search(exact_text) and "source_span" in clause:
-        # A split clause may inherit its target noun from the same, already
-        # hash-validated evidence paragraph. Use that context only to identify
-        # one unambiguous language target; never parse numeric bounds from the
-        # wider paragraph, where unrelated limits may coexist.
-        contexts = [value for value in candidates[1:] if keyword_subject.search(value)]
-        languages = {
-            "keywords_en" if re.search(r"\bkey\s*words?\b", value, re.I) else "keywords_zh"
-            for value in contexts
-        }
-        if len(languages) == 1:
-            subject = "Key Words" if languages == {"keywords_en"} else "关键词"
-            obligation_text = f"{subject} {exact_text}"
-    text = re.sub(r"\s+", "", obligation_text)
-    if not keyword_subject.search(obligation_text):
+    key, obligation_text, ambiguous = keyword_source_scope(clause)
+    if ambiguous and keyword_scope_is_required(obligation_text):
+        return ["keywords.language_scope:ambiguous_source"]
+    if key is None:
         return []
+    text = re.sub(r"\s+", "", obligation_text)
     has_chinese_character_limit = bool(
         re.search(r"Chinesecharacters|汉字|中文字符", text, re.I)
     )
@@ -839,10 +826,6 @@ def _keyword_obligation_gaps(
     for index in indexes:
         if 0 <= index < len(requirements) and requirements[index].get("role") == "content_constraints":
             properties.update(_flatten_property_paths(requirements[index].get("properties") or {}))
-    key = "keywords_en" if re.search(
-        r"英文关键词|\benglish\s+keywords?\b|\bkey\s*words?\b",
-        obligation_text, re.I,
-    ) else "keywords_zh"
     source_constraints = compile_keyword_source_constraints(clause)
     source_properties = (
         source_constraints.get("properties", {})

@@ -14,7 +14,7 @@ from typing import Any
 
 
 SOURCE_VERIFICATION_CLASSIFICATION_POLICY_VERSION = "source-verification-classification-v7"
-SOURCE_KEYWORD_CONSTRAINT_PROJECTION_POLICY_VERSION = "source-keyword-constraints-v3"
+SOURCE_KEYWORD_CONSTRAINT_PROJECTION_POLICY_VERSION = "source-keyword-constraints-v4"
 SOURCE_HEADING_BINDING_POLICY_VERSION = "source-heading-binding-v1"
 
 
@@ -890,33 +890,119 @@ def has_explicit_keyword_count_signal(source_text: Any) -> bool:
     return _KEYWORD_COUNT_MANDATORY_SIGNAL.search(count_text) is not None
 
 
-def _keyword_language_for_clause(clause: Any) -> str | None:
-    """Resolve a keyword language only from one exact source/context target."""
+_KEYWORD_SUBJECT = re.compile(r"关键词|关键字|\bkey\s*words?\b", re.I)
+_KEYWORD_DECLARED_LANGUAGE = {
+    "keywords_zh": re.compile(r"(?:中文|汉语)\s*(?:关键词|关键字)|\bchinese(?:[- ]language)?\s+key\s*words?\b", re.I),
+    "keywords_en": re.compile(r"(?:英文|英语)\s*(?:关键词|关键字)|\benglish(?:[- ]language)?\s+key\s*words?\b", re.I),
+}
+_KEYWORD_ABSTRACT_LANGUAGE = {
+    "keywords_zh": re.compile(r"(?:中文|汉语)\s*摘要|\bchinese(?:[- ]language)?\s+abstract\b", re.I),
+    "keywords_en": re.compile(r"(?:英文|英语)\s*摘要|\benglish(?:[- ]language)?\s+abstract\b", re.I),
+}
+_KEYWORD_LABEL_LANGUAGE = {
+    "keywords_zh": re.compile(r"(?:关键词|关键字)\s*："),
+    "keywords_en": re.compile(r"\bkey\s*words?\s*:", re.I),
+}
+_BILINGUAL_KEYWORD_TARGET = re.compile(
+    r"(?:中英文|(?:中文|汉语)\s*(?:和|与|及|或|、)\s*(?:英文|英语)|"
+    r"(?:英文|英语)\s*(?:和|与|及|或|、)\s*(?:中文|汉语))\s*(?:摘要|关键词|关键字)|"
+    r"\b(?:chinese\s+and\s+english|english\s+and\s+chinese)\s+(?:abstracts?|key\s*words?)\b", re.I,
+)
+
+
+def _named_keyword_scopes(text: str, *markers: dict[str, re.Pattern[str]]) -> set[str]:
+    result = {key for group in markers for key, signal in group.items() if signal.search(text)}
+    if _BILINGUAL_KEYWORD_TARGET.search(text):
+        return {"keywords_zh", "keywords_en"}
+    return result
+
+
+def keyword_source_scope(clause: Any) -> tuple[str | None, str, bool]:
+    """Return language, exact-only parsing text, and ambiguity for one current clause.
+
+    Generic “关键词” is a name in Chinese prose, not an explicit Chinese
+    destination. A named target in the clause wins; otherwise only the same
+    evidence paragraph can identify one target. Current host packets verify
+    source_text_full against the clause's evidence before this code runs.
+    Apply values only to the exact span, with a synthetic subject if split.
+    """
     candidates = source_text_candidates(clause)
     if not candidates:
-        return None
-
-    def languages_in(text: str) -> set[str]:
-        languages: set[str] = set()
-        # "英文关键词/英文关键字" names the English-keyword field; do not
-        # also classify the embedded Chinese word "关键词" as a Chinese target.
-        if re.search(r"(?<!英文)(?:关键词|关键字)", text):
+        return None, "", False
+    exact = candidates[0]
+    subject = bool(_KEYWORD_SUBJECT.search(exact))
+    paragraph = candidates[1] if len(candidates) > 1 else ""
+    if not subject and not _KEYWORD_SUBJECT.search(paragraph):
+        return None, exact, False
+    languages = _named_keyword_scopes(exact, _KEYWORD_DECLARED_LANGUAGE)
+    if not languages and subject:
+        languages = _named_keyword_scopes(exact, _KEYWORD_ABSTRACT_LANGUAGE, _KEYWORD_LABEL_LANGUAGE)
+    # Preserve lexical fallback for unscoped legacy clauses. Only a bound
+    # paragraph can override an unqualified local noun with its named scope.
+    if not languages and paragraph and (
+        not subject or isinstance(clause, dict) and isinstance(clause.get("source_span"), dict)
+    ):
+        languages = _named_keyword_scopes(
+            paragraph, _KEYWORD_DECLARED_LANGUAGE, _KEYWORD_ABSTRACT_LANGUAGE, _KEYWORD_LABEL_LANGUAGE,
+        )
+    if not languages:
+        default_text = exact if subject else paragraph
+        if re.search(r"关键词|关键字", default_text):
             languages.add("keywords_zh")
-        if re.search(r"\bkey\s*words?\b|英文关键词", text, re.I):
+        if re.search(r"\bkey\s*words?\b", default_text, re.I):
             languages.add("keywords_en")
-        return languages
+    if len(languages) != 1:
+        # Retain the local signal for the validation gate, never import a
+        # number or a delimiter from another clause in the source paragraph.
+        return None, exact if subject else f"关键词 {exact}", len(languages) > 1
+    language = next(iter(languages))
+    label = "Key Words" if language == "keywords_en" else "关键词"
+    # A split Chinese count phrase must retain its Chinese parsing grammar
+    # even when that grammar describes the English section's keyword list.
+    if not subject and re.search(r"[\u3400-\u9fff]", exact):
+        label = "关键词"
+    return language, exact if subject else f"{label} {exact}", False
 
-    exact_languages = languages_in(candidates[0])
-    if len(exact_languages) == 1:
-        return next(iter(exact_languages))
-    if exact_languages:
-        return None
-    context_languages = {
-        language
-        for value in candidates[1:]
-        for language in languages_in(value)
-    }
-    return next(iter(context_languages)) if len(context_languages) == 1 else None
+
+_KEYWORD_SEMICOLON = re.compile(
+    r"(?:之间\s*)?(?:用|以|采用)?\s*(?:半角|全角)?\s*分号\s*(?:分开|分隔|隔开)|"
+    r"separated\s+by\s+semi[- ]?colons?|semi[- ]?colon[- ]separated", re.I,
+)
+_KEYWORD_COMMA = re.compile(
+    r"(?:用|以|采用|使用)\s*(?P<form>全角|中文|半角|英文)\s*逗号\s*(?:分开|分隔|隔开)"
+)
+
+
+_NEGATED_SEPARATOR_PREFIX = re.compile(
+    r"(?:不|不用|勿|不得|不要|不应|不可|不能|不宜|禁止|避免)\s*"
+    r"(?:(?:使用|采用|用|以)\s*)?(?:(?:半角|全角|中文|英文)\s*)?$|"
+    r"\b(?:not|never|without|avoid)\s+(?:(?:be|being|using|use)\s+)?$", re.I,
+)
+
+
+def keyword_separator(text: str) -> str | None:
+    """Compile supported affirmative delimiter classes from the exact span."""
+    def asserted(match: re.Match[str]) -> bool:
+        return _NEGATED_SEPARATOR_PREFIX.search(text[max(0, match.start()-24):match.start()]) is None
+
+    values = {"semicolon"} if any(asserted(m) for m in _KEYWORD_SEMICOLON.finditer(text)) else set()
+    values.update(
+        "chinese_comma" if match["form"] in {"全角", "中文"} else "english_comma"
+        for match in _KEYWORD_COMMA.finditer(text) if asserted(match)
+    )
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def keyword_scope_is_required(text: str) -> bool:
+    """Ambiguous mere keyword mentions are not new deterministic duties."""
+    return bool(
+        _KEYWORD_SEMICOLON.search(text) or _KEYWORD_COMMA.search(text)
+        or has_explicit_keyword_count_signal(text) or compile_soft_keyword_count_guidance(text)
+        or re.search(r"(?:最多|至多|不超过|at\s+most|up\s+to).{0,16}"
+                     r"(?:汉字|中文字符|Chinese\s+characters?)", text, re.I)
+        or re.search(r"摘要(?:内容|正文).{0,8}(?:后|之后).{0,8}(?:另起一行|另起一段|另行)|"
+                     r"after\s+the\s+abstract", text, re.I)
+    )
 
 
 def compile_keyword_source_constraints(clause: Any) -> dict[str, Any] | None:
@@ -933,17 +1019,13 @@ def compile_keyword_source_constraints(clause: Any) -> dict[str, Any] | None:
     if not candidates:
         return None
     exact_text = candidates[0]
-    language_key = _keyword_language_for_clause(clause)
+    language_key, parse_text, _ = keyword_source_scope(clause)
     if language_key is None or _CONTEXT_UNSAFE.search(exact_text):
         return None
-    keyword_subject = re.compile(r"关键词|关键字|\bkey\s*words?\b", re.I)
-    parse_text = exact_text
-    if not keyword_subject.search(parse_text):
-        parse_text = f"{'Key Words' if language_key == 'keywords_en' else '关键词'} {parse_text}"
 
     properties: dict[str, Any] = {}
     guidance = compile_soft_keyword_count_guidance(parse_text)
-    if guidance is not None and guidance["language_key"] == language_key:
+    if guidance is not None:
         properties["count_guidance"] = {
             "min_count": guidance["min_count"],
             "max_count": guidance["max_count"],
@@ -986,15 +1068,9 @@ def compile_keyword_source_constraints(clause: Any) -> dict[str, Any] | None:
     ):
         properties["require_after_role"] = "abstract_body_en"
 
-    if (
-        re.search(
-            r"(?:之间\s*)?(?:用|以|采用)?\s*分号\s*(?:分开|分隔|隔开)|"
-            r"separated\s+by\s+semi[- ]?colons?|semi[- ]?colon[- ]separated",
-            exact_text,
-            re.I,
-        )
-    ):
-        properties["separator"] = "semicolon"
+    separator = keyword_separator(exact_text)
+    if separator is not None:
+        properties["separator"] = separator
 
     if not properties:
         return None
@@ -1882,20 +1958,11 @@ def materialize_soft_keyword_count_guidance(
     }
     audit: list[dict[str, Any]] = []
     for clause_id, clause in sorted(clauses_by_id.items()):
-        source_candidates = source_text_candidates(clause)
-        guidance_candidates = [
-            result for candidate in source_candidates
-            if (result := compile_soft_keyword_count_guidance(candidate)) is not None
-        ]
-        unique_guidance = {
-            (item["language_key"], item["min_count"], item["max_count"], item["strength"])
-            for item in guidance_candidates
-        }
-        if len(unique_guidance) > 1:
-            continue
-        guidance = guidance_candidates[0] if guidance_candidates else None
+        language, local_text, _ = keyword_source_scope(clause)
+        guidance = compile_soft_keyword_count_guidance(local_text) if language else None
         if guidance is None:
             continue
+        guidance = {**guidance, "language_key": language}
         for index, requirement in enumerate(requirements):
             if not isinstance(requirement, dict) or clause_id not in (requirement.get("clause_ids") or []):
                 continue
@@ -1923,9 +1990,8 @@ def materialize_soft_keyword_count_guidance(
                 if isinstance(value, str)
             ]
             linked_source_candidates = [
-                source_text
+                keyword_source_scope(clauses_by_id.get(other_id, {}))[1]
                 for other_id in linked_clause_ids
-                for source_text in source_text_candidates(clauses_by_id.get(other_id, {}))
             ]
             explicit_ranges = [
                 compile_explicit_keyword_count_range(source_text)

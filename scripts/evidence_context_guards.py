@@ -30,6 +30,9 @@ _BARE_NORMATIVE_SHOULD = re.compile(
     r"应(?=(?:在|于|为|由|以|按|按照|根据|具有|包括|包含|采用|使用|设置|填写|"
     r"另起|居中|注明|列出|保持|分为|符合|满足|遵循|进行|放在|置于|不超过|不少于))"
 )
+_DIRECT_NORMATIVE_PROHIBITION = re.compile(
+    r"(?:不要|不应|不宜)(?=\s*(?:使用|用|出现|包括|包含|插入|放置|列出|打印|书写|加上|加))"
+)
 _REFERENCE_AUTHOR_TITLE_SEPARATOR = re.compile(r"^([^\.．。]{1,60})[\.．。]\s*(?=\S)")
 _APPENDIX_HEADING = re.compile(r"^\s*附录\s*[A-ZＡ-Ｚ0-9一二三四五六七八九十]+\s*$", re.I)
 _EDUCATION_ENTRY = re.compile(r"^\s*(?:\d{4}|YYYY-MM).*(?:大学|学士|硕士|博士|学位)")
@@ -46,7 +49,10 @@ def _has_normative_marker(text: str) -> bool:
     # A bare “应” is normative only when it introduces a common predicate.
     # This catches forms such as “摘要应具有…” and “字数应在…”, without
     # treating lexical occurrences like “应急” or “应用” as an obligation.
-    return bool(_NORMATIVE_MARKERS.search(text) or _BARE_NORMATIVE_SHOULD.search(text))
+    return bool(
+        _NORMATIVE_MARKERS.search(text) or _BARE_NORMATIVE_SHOULD.search(text)
+        or _DIRECT_NORMATIVE_PROHIBITION.search(text)
+    )
 
 
 def _numbered_reference_citation(text: str) -> bool:
@@ -85,7 +91,11 @@ def sample_content_guard(
     The result is metadata for an audit/normalization layer; it never invents
     a replacement requirement.
     """
-    text = unicodedata.normalize("NFKC", str(clause.get("text") or "")).strip()
+    span = clause.get("source_span")
+    exact = span.get("text") if isinstance(span, dict) else None
+    # The main contract checks the evidence offsets and digest before this
+    # decision; don't infer a local predicate from neighboring paragraphs.
+    text = unicodedata.normalize("NFKC", exact or str(clause.get("text") or "")).strip()
     if not text:
         return None
     source_kind = str(clause.get("source_kind") or clause.get("evidence_context", {}).get("kind") or "")

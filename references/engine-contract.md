@@ -50,6 +50,19 @@ condition or classification is guessed or changed by this projection, and
 complete contract validation plus fresh independent semantic review remain
 mandatory before acceptance.
 
+For a split keyword rule, determine the language of the **destination**,
+not the language in which the rule is written. An explicit local target wins.
+A generic noun such as `关键词` can inherit a single language from its own
+verified evidence paragraph (for example, an English abstract with a
+`Key Words:` label). Competing languages without an explicit local target
+leave a rule unresolved. Context supplies scope only: counts, separators and
+other values still come from the exact cited span. An ASCII semicolon and
+full-width comma are distinct; separately verify any source-specific spacing
+or trailing punctuation not represented by the schema.
+A numbered direct requirement or prohibition does not become a bibliography
+example merely because document neighbors mention references. A local
+author/title citation remains sample content even if its title quotes a rule.
+
 A repeated whitespace-normalized atom quote is not mechanically recoverable:
 code must not pick a first/last occurrence. With complete current validator
 feedback and a receipt-bound parent, a primary retry may explicitly select

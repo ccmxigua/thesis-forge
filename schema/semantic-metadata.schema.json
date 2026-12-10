@@ -8,6 +8,23 @@
     "schema_version": {"const": "1.0"},
     "source_document": {"type": "string"},
     "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "tex_overlay_metadata": {
+      "type": "object",
+      "required": ["source", "fields"],
+      "properties": {
+        "source": {
+          "type": "object",
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          },
+          "additionalProperties": false
+        },
+        "fields": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+      },
+      "additionalProperties": false
+    },
     "title_zh": {"type": "string"},
     "title_en": {"type": "string"},
     "author": {"type": "string"},

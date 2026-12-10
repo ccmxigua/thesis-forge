@@ -207,6 +207,72 @@ def _style_names(zf: zipfile.ZipFile) -> dict[str, str]:
     return result
 
 
+_FIGURE_NOTE = re.compile(
+    r"^(?:注(?:释|解)?|图注|图示说明|说明|(?:数据|资料|图片|图表)?来源|"
+    r"(?:figure\s+)?notes?|(?:image\s+|data\s+)?sources?)\s*[:：]", re.I,
+)
+_FIGURE_HEADING = re.compile(
+    r"^(?:图\s*|(?:figure|fig\.?)\s+)(?:[a-z]\s*[-.–]\s*)?\d+"
+    r"(?:\s*[-.–]\s*\d+)*(?:[：:]\s*|[.]?\s+)(?P<title>\S.*)$", re.I,
+)
+_FIGURE_SEQ = re.compile(r'\bSEQ\s+"?(?:figure|fig|图)"?(?=\s|$)', re.I)
+_SUBFIGURE_LABEL = re.compile(r"^\([a-z0-9]{1,3}\)\s*(?:[^。！？.!?]{0,24})$", re.I)
+
+
+def _has_graphic(paragraph: ET.Element) -> bool:
+    return (paragraph.find(".//w:drawing", NS) is not None
+            or paragraph.find(".//w:pict", NS) is not None)
+
+
+def _figure_caption_anchor(
+    paragraph: ET.Element,
+    paragraphs_by_element: dict[ET.Element, int],
+    previous_sibling: dict[ET.Element, ET.Element],
+    styles: dict[str, str],
+) -> dict[str, Any] | None:
+    text = unicodedata.normalize("NFKC", "".join(
+        (node.text or "") if node.tag == Q("t") else "\t" if node.tag == Q("tab") else ""
+        for node in paragraph.iter()
+    )).strip()
+    style = styles.get(_paragraph_style_id(paragraph), "")
+    # A publisher can give notes the paragraph style named Figure Caption.
+    # TOF entries and source/notes remain fixed text, never normative samples.
+    if (not text or _FIGURE_NOTE.match(text)
+            or re.search(r"\bTOC\b|目录|table\s+of\s+figures", style, re.I)):
+        return None
+    instructions = [node.text or "" for node in paragraph.findall(".//w:instrText", NS)]
+    instructions += [node.get(Q("instr"), "") for node in paragraph.findall(".//w:fldSimple", NS)]
+    if any(re.search(r"\b(?:PAGEREF|TOC)\b", value, re.I) for value in instructions):
+        return None
+    if any(_FIGURE_SEQ.search(value) for value in [*instructions, "".join(instructions)]):
+        return {"kind": "figure_seq_field", "paragraph_index": paragraphs_by_element[paragraph]}
+
+    heading = _FIGURE_HEADING.fullmatch(text)
+    if not heading:
+        return None
+    title = heading.group("title")
+    if (re.match(r"^(?:所示|(?:illustrates?|shows?)\b)", title, re.I)
+            or re.match(r"^(?:显示|表明|给出).+[。！？]$", title)):
+        return None
+    # Only local evidence: a numbered title immediately following a drawing
+    # (or its short, explicit subfigure label), without crossing a table,
+    # layout container, note, heading, or body paragraph.
+    candidate: ET.Element | None = paragraph
+    for _ in range(4):
+        if candidate is None or candidate not in paragraphs_by_element:
+            break
+        if _has_graphic(candidate):
+            return {"kind": "drawing_paragraph", "paragraph_index": paragraphs_by_element[candidate]}
+        candidate = previous_sibling.get(candidate)
+        if candidate is not None:
+            preceding = _paragraph_text(candidate)
+            if (preceding and not _SUBFIGURE_LABEL.fullmatch(
+                    unicodedata.normalize("NFKC", preceding))
+                    and not _has_graphic(candidate)):
+                break
+    return None
+
+
 def _paragraph_records(zf: zipfile.ZipFile) -> list[dict[str, Any]]:
     styles = _style_names(zf)
     parts = ["word/document.xml", *sorted(
@@ -216,7 +282,12 @@ def _paragraph_records(zf: zipfile.ZipFile) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for part in parts:
         root = ET.fromstring(zf.read(part))
-        for index, paragraph in enumerate(root.findall(".//w:p", NS)):
+        paragraphs = root.findall(".//w:p", NS)
+        paragraphs_by_element = {paragraph: index for index, paragraph in enumerate(paragraphs)}
+        previous_sibling = ({item: previous for parent in root.iter()
+                             for previous, item in zip(parent, list(parent)[1:])}
+                            if part == "word/document.xml" else {})
+        for index, paragraph in enumerate(paragraphs):
             text = _paragraph_text(paragraph)
             if not text:
                 continue
@@ -228,6 +299,10 @@ def _paragraph_records(zf: zipfile.ZipFile) -> list[dict[str, Any]]:
                 "style_name": styles.get(style_id),
                 "alignment": _paragraph_alignment(paragraph),
                 "direct_properties": _direct_paragraph_properties(paragraph),
+                "figure_caption_anchor": (
+                    _figure_caption_anchor(paragraph, paragraphs_by_element, previous_sibling, styles)
+                    if part == "word/document.xml" else None
+                ),
                 "source_location": {
                     "part": part,
                     "paragraph_index": index,
@@ -463,6 +538,10 @@ def extract_template_evidence(path: Path) -> dict[str, Any]:
     style_by_name = {style.name: style for style in document.styles if style.type == 1}
     direct_role_styles: dict[str, str] = {}
     for role, mapping in sorted(style_analysis.get("mappings", {}).items()):
+        if role == "figure_caption":
+            # Figure style names alone are not role evidence. Anchor each
+            # sample before looking up its style or direct formatting.
+            continue
         style_name = mapping.get("style_name")
         matching = [item for item in records if item.get("style_name") == style_name]
         reasons = list(mapping.get("reasons") or [])
@@ -493,10 +572,33 @@ def extract_template_evidence(path: Path) -> dict[str, Any]:
                 },
             )
 
+    for observed in records:
+        anchor = observed["figure_caption_anchor"]
+        if not anchor:
+            continue
+        style_name = observed["style_name"]
+        style = style_by_name.get(style_name)
+        properties = _style_properties(style) if style is not None else {}
+        _overlay(properties, observed["direct_properties"])
+        if properties:
+            location: dict[str, Any] = {
+                "part": observed["source_location"]["part"],
+                "paragraph": observed["source_location"],
+                "caption_anchor": anchor,
+            }
+            if style is not None:
+                location["style_location"] = {"part": "word/styles.xml", "style_name": style_name}
+            _add_item(
+                items, source, category="semantic_style", semantic_role="figure_caption",
+                property="style_properties", value=properties, direct_semantic=True,
+                style_name=style_name, observed_texts=[observed["text"]], source_location=location,
+            )
+
     ordered_roles: list[str] = []
     for record in records:
-        role = next((candidate for candidate, style_name in direct_role_styles.items()
-                     if style_name == record.get("style_name")), None)
+        role = ("figure_caption" if record["figure_caption_anchor"] else
+                next((candidate for candidate, style_name in direct_role_styles.items()
+                      if style_name and style_name == record.get("style_name")), None))
         if role and role not in ordered_roles and record["source_location"]["part"] == "word/document.xml":
             ordered_roles.append(role)
             _add_item(items, source, category="structure", semantic_role=role,

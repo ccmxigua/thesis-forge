@@ -3205,6 +3205,8 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
     if args.tex_overlay and not args.tex_overlay.is_file():
         p.error("--tex-overlay must be a readable YAML file")
     tex_overlay_record = file_record(args.tex_overlay) if args.tex_overlay else None
+    expected_overlay = ({key: tex_overlay_record[key] for key in ("path", "sha256")}
+                        if tex_overlay_record is not None else None)
     output_path = args.output.resolve()
     if paths_alias((requirements_source, source_input, output_path)):
         p.error("requirements, source input, and output DOCX must be filesystem-distinct paths")
@@ -3392,15 +3394,23 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
             if result.returncode or not effective_input.exists():
                 manifest.update(status="failed", reason="LaTeX to DOCX conversion failed")
                 write_json(manifest_path, manifest); print(json.dumps(manifest, ensure_ascii=False)); return result.returncode or 2
-            if tex_overlay_record is not None:
-                consumed_overlay = (read_json(conversion_path).get("sources") or {}).get("input_config") if conversion_path.is_file() else None
-                expected_overlay = {k: tex_overlay_record[k] for k in ("path", "sha256")}
-                if consumed_overlay != expected_overlay or file_record(args.tex_overlay) != tex_overlay_record:
-                    manifest.update(status="failed", reason="conversion did not consume the pinned TeX overlay")
-                    write_json(manifest_path, manifest)
-                    return 2
             if conversion_path.is_file():
                 manifest["conversion_manifest"] = file_record(conversion_path)
+        if tex_overlay_record is not None:
+            # On fresh conversion AND reuse, require the recorded converter
+            # input and the live file to match before exporting its metadata.
+            try:
+                consumed_overlay = read_json(conversion_path)["sources"]["input_config"]
+                verified_overlay = (consumed_overlay == expected_overlay
+                                    and file_record(conversion_path) == manifest.get("conversion_manifest")
+                                    and file_record(args.tex_overlay) == tex_overlay_record)
+            except (OSError, ValueError, KeyError, TypeError):
+                verified_overlay = False
+            if not verified_overlay:
+                manifest.update(status="failed", reason="conversion did not consume the pinned TeX overlay")
+                write_json(manifest_path, manifest)
+                print(json.dumps(manifest, ensure_ascii=False))
+                return 2
         manifest["intermediate_docx"] = file_record(effective_input)
 
     # Resolve thesis metadata before requirements extraction so the exact
@@ -3415,6 +3425,9 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
             str(source_input), str(metadata_path),
             "--thesis-profile-out", str(canonical_profile_path),
         ]
+        if tex_overlay_record is not None:
+            metadata_cmd.extend(["--tex-overlay", tex_overlay_record["path"],
+                                 "--tex-overlay-sha256", tex_overlay_record["sha256"]])
         metadata_result = run_step("semantic_metadata", metadata_cmd, steps)
         if metadata_result.returncode or not metadata_path.exists() or not canonical_profile_path.exists():
             manifest.update(status="failed", reason="semantic metadata extraction failed")
@@ -3428,11 +3441,14 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
             extracted_profile.get("provenance", {}).get("source_sha256")
             if isinstance(extracted_profile, dict) else None
         )
-        if extracted_errors or extracted_source_sha != semantic_metadata.get("source_sha256"):
+        metadata_overlay = (semantic_metadata.get("tex_overlay_metadata") or {}).get("source")
+        if (extracted_errors or extracted_source_sha != semantic_metadata.get("source_sha256")
+                or extracted_source_sha != manifest["inputs"]["source"]["sha256"]
+                or metadata_overlay != expected_overlay):
             manifest.update(
                 status="failed",
                 reason="canonical thesis profile validation failed",
-                thesis_profile_errors=extracted_errors or ["canonical profile/source provenance mismatch"],
+                thesis_profile_errors=extracted_errors or ["canonical profile/source or overlay provenance mismatch"],
             )
             write_json(manifest_path, manifest)
             print(json.dumps(manifest, ensure_ascii=False))

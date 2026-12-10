@@ -38,6 +38,93 @@ def _metadata_value(metadata: dict[str, Any], *names: str) -> str:
     return ""
 
 
+# The raw overlay can contribute only explicit scalar metadata that the
+# converter consumes. Configuration defaults, visual labels/placeholder
+# tables, and separate school metadata are not thesis identity evidence.
+_TEX_OVERLAY_ALIASES = {
+    "title": ("title_zh", "cn_title"),
+    "title_en": ("title_en", "en_title"),
+    "subtitle": ("subtitle", "cn_subtitle"),
+    "subtitle_en": ("subtitle_en", "en_subtitle"),
+    "school": ("school", "college"),
+    "major": ("major", "discipline"),
+    "classification_number": ("classification_number", "class_no"),
+    "confidentiality_level": ("confidentiality_level", "confidentiality"),
+    "submit_date": ("submit_date", "submit_date_cn"),
+    "degree_display": ("degree_display", "degree_type"),
+}
+_TEX_OVERLAY_SCALARS = {
+    "degree_level", "author", "author_en", "advisor", "advisor_en", "co_advisor", "co_advisor_en",
+    "school_en", "major_en", "research_direction", "research_direction_en", "student_id", "udc",
+    "confidentiality_level_en", "submit_date_en", "defense_date", "defense_date_en",
+    "degree_conferral_date", "degree_conferral_date_en", "degree_display_en",
+}
+
+
+def merge_pinned_tex_overlay(metadata: dict[str, Any], path: Path, expected_sha256: str) -> dict[str, Any]:
+    """Read the exact supplied overlay bytes; never resolve missing values from defaults."""
+    import yaml
+    try:
+        from .config_v2 import load_yaml, type_errors, unknown_paths
+    except ImportError:  # direct script execution
+        from config_v2 import load_yaml, type_errors, unknown_paths
+
+    path = path.resolve(strict=True)
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("pinned TeX overlay digest mismatch")
+    try:
+        overlay = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        # YAML exceptions may quote a sensitive metadata line.
+        raise ValueError("pinned TeX overlay is not valid YAML") from None
+    if overlay is None:
+        overlay = {}
+    if not isinstance(overlay, dict):
+        raise ValueError("pinned TeX overlay must be a mapping")
+    declared = overlay.get("metadata")
+    if declared is None:
+        declared = {}
+    schema = load_yaml(ROOT / "schema" / "config-schema-v2.yaml")["metadata"]
+    if (not isinstance(declared, dict) or unknown_paths(schema, declared)
+            or type_errors(schema, declared)):
+        raise ValueError("pinned TeX overlay metadata is outside the approved schema")
+    if declared.get("degree_level") not in (None, "", "doctor", "master", "professional_master"):
+        raise ValueError("pinned TeX overlay has an invalid degree level")
+
+    result = dict(metadata)
+    adopted: dict[str, str] = {}
+    conflicts: list[str] = []
+    for key in sorted(_TEX_OVERLAY_ALIASES.keys() | _TEX_OVERLAY_SCALARS):
+        value = _text_value(declared.get(key))
+        if not value:
+            continue
+        names = _TEX_OVERLAY_ALIASES.get(key, (key,))
+        actual = _metadata_value(metadata, *names)
+        if actual:
+            date = _normalize_date(value) if key.endswith("_date") else None
+            if actual != value and not (date and date == _normalize_date(actual)):
+                conflicts.append(key)
+            continue
+        for name in names:
+            result[name] = value
+        adopted[names[0]] = key
+    # An explicit TeX degree display can contradict an overlay selector, or
+    # vice versa, even when they are serialized under different keys.
+    if _degree_level(result)[1] == "ambiguous_source_value":
+        degree_fields = {"degree_level", "degree_display", "degree_display_en"}
+        conflicts.extend(sorted(degree_fields & adopted.keys()))
+    if conflicts:
+        raise ValueError("conflicting explicit TeX/overlay metadata: " + ", ".join(sorted(set(conflicts))))
+    if any(key.endswith("_en") for key in adopted):
+        result["english_text"] = True
+    result["tex_overlay_metadata"] = {
+        "source": {"path": str(path), "sha256": expected_sha256},
+        "fields": adopted,
+    }
+    return result
+
+
 def _normalize_date(value: Any) -> str | None:
     """Normalize an explicit source date to the profile's ISO year-month form."""
     text = _text_value(value)
@@ -162,6 +249,13 @@ def normalize_semantic_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     pending: list[dict[str, str]] = []
     pending_fields: set[str] = set()
     field_sources: dict[str, str] = {}
+    overlay = metadata.get("tex_overlay_metadata")
+    overlay = overlay if isinstance(overlay, dict) else {}
+    overlay_record = overlay.get("source")
+    overlay_sha256 = _metadata_value(overlay_record, "sha256") if isinstance(overlay_record, dict) else ""
+    overlay_fields = overlay.get("fields")
+    if not re.fullmatch(r"[0-9a-f]{64}", overlay_sha256) or not isinstance(overlay_fields, dict):
+        overlay_fields = {}
 
     def add_pending(field: str, reason: str) -> None:
         if field in pending_fields:
@@ -189,7 +283,13 @@ def normalize_semantic_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     else:
         add_pending("degree_category", category_reason)
 
-    writing_language, language_reason = _writing_language(metadata)
+    # A configured bilingual cover title is not new proof of the writing
+    # language. Preserve only the source document's own language evidence.
+    writing_language, language_reason = _writing_language({
+        key: value for key, value in metadata.items()
+        if not (key in {"title_zh", "cn_title"} and "title_zh" in overlay_fields)
+        and not (key in {"title_en", "en_title"} and "title_en" in overlay_fields)
+    })
     profile["writing_language"] = writing_language
     if writing_language:
         field_sources["writing_language"] = "writing_language/title_zh/title_en/abstract"
@@ -314,6 +414,36 @@ def normalize_semantic_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
         for field, source in cover_sources.items():
             field_sources[f"cover_metadata.{field}"] = source
 
+    overlay_profile_fields = {
+        "degree_level": ("degree_level", "degree_display", "degree_display_en"),
+        "degree_category": ("degree_display", "degree_display_en"),
+        "security_level": ("confidentiality_level",),
+        "student_id": ("student_id",),
+        "classification_number": ("classification_number",),
+    }
+    cover_overlay_fields = {
+        "title_zh": ("title_zh",), "title_en": ("title_en",), "author_name": ("author",),
+        "student_id": ("student_id",), "supervisor_name": ("advisor",),
+        "completion_date": ("submit_date",) if not direct_completion else (),
+    }
+    for key, names in cover_overlay_fields.items():
+        if cover_values[key]:
+            overlay_profile_fields[f"cover_metadata.{key}"] = names
+    if completion_date and not direct_completion:
+        overlay_profile_fields["completion_date"] = ("submit_date",)
+    for profile_key, metadata_key in {
+        "subtitle_zh": "subtitle", "subtitle_en": "subtitle_en", "college_name": "school",
+        "program_name": "major", "research_direction": "research_direction",
+        "classification_number": "classification_number",
+    }.items():
+        if profile.get("cover_metadata", {}).get(profile_key):
+            overlay_profile_fields[f"cover_metadata.{profile_key}"] = (metadata_key,)
+    for key, names in overlay_profile_fields.items():
+        if key in field_sources or key.startswith("cover_metadata."):
+            used = [value for name in names if (value := _metadata_value(overlay_fields, name))]
+            if used:
+                field_sources[key] = "tex_overlay.metadata." + "/".join(used) + "@sha256:" + overlay_sha256
+
     source_document = _metadata_value(metadata, "source_document")
     provenance: dict[str, Any] = {
         "source_kind": "semantic_metadata",
@@ -412,7 +542,11 @@ def _abstract_english(text: str) -> str:
 
 def extract(path: Path, encoding: str = "utf-8") -> dict[str, Any]:
     raw = path.read_bytes()
-    text = raw.decode(encoding)
+    source_text = raw.decode(encoding)
+    # A retired macro in a normal TeX comment is not an explicit value.
+    # An odd escape count protects a literal percent; preserve even escape
+    # pairs and the raw input for the source digest and existing inventories.
+    text = re.sub(r"(?<!\\)((?:\\\\)*)%[^\r\n]*", r"\1", source_text)
     title_zh = _value(text, ("title", "ctitle", "zh_title"))
     title_en = _value(text, ("englishtitle", "entitle", "titleen", "en_title"))
     subtitle = _value(text, ("subtitle", "cnsubtitle", "zh_subtitle"))
@@ -489,13 +623,13 @@ def extract(path: Path, encoding: str = "utf-8") -> dict[str, Any]:
         defense_date_en, degree_conferral_date_en, degree_display_en,
         abstract_en, keywords_en,
     ))
-    figures = len(re.findall(r"\\includegraphics(?:\[[^]]*\])?\s*\{", text))
+    figures = len(re.findall(r"\\includegraphics(?:\[[^]]*\])?\s*\{", source_text))
     # Count semantic table objects, not nested tabular layout environments.
-    tables = len(re.findall(r"\\begin\{(?:table|longtable)\*?\}", text))
-    equations = len(re.findall(r"\\begin\{(?:equation|align|gather|multline|eqnarray)\*?\}", text))
+    tables = len(re.findall(r"\\begin\{(?:table|longtable)\*?\}", source_text))
+    equations = len(re.findall(r"\\begin\{(?:equation|align|gather|multline|eqnarray)\*?\}", source_text))
     bibliography_entries = [
         {"key": key, "text": body}
-        for key, body in parse_bibitem_entries(text)
+        for key, body in parse_bibitem_entries(source_text)
     ]
     return {
         "schema_version": "1.0",
@@ -549,6 +683,7 @@ def extract(path: Path, encoding: str = "utf-8") -> dict[str, Any]:
         "defense_date_en": defense_date_en,
         "degree_conferral_date": degree_conferral_date,
         "degree_conferral_date_en": degree_conferral_date_en,
+        "degree_level": _value(text, ("degreelevel", "degree_level")),
         "degree_category": degree_category,
         "degree_display": degree_display,
         "degree_display_en": degree_display_en,
@@ -564,10 +699,10 @@ def extract(path: Path, encoding: str = "utf-8") -> dict[str, Any]:
         "abstract_en": abstract_en,
         "keywords_zh": keywords_zh,
         "keywords_en": keywords_en,
-        "has_appendices": bool(re.search(r"\\appendix\b|\\begin\{appendices\}", text, re.I)),
-        "has_figure_list": bool(re.search(r"\\listoffigures\b", text, re.I)),
-        "has_table_list": bool(re.search(r"\\listoftables\b", text, re.I)),
-        "has_symbol_list": bool(re.search(r"\\listofsymbols\b|\\printsymbols\b", text, re.I)),
+        "has_appendices": bool(re.search(r"\\appendix\b|\\begin\{appendices\}", source_text, re.I)),
+        "has_figure_list": bool(re.search(r"\\listoffigures\b", source_text, re.I)),
+        "has_table_list": bool(re.search(r"\\listoftables\b", source_text, re.I)),
+        "has_symbol_list": bool(re.search(r"\\listofsymbols\b|\\printsymbols\b", source_text, re.I)),
         "inventory": {"figures": figures, "tables": tables, "display_equations": equations},
         **({"bibliography_entries": bibliography_entries} if bibliography_entries else {}),
         **({"english_text": True} if explicit_english_text else {}),
@@ -582,11 +717,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--schema", type=Path, default=ROOT / "schema" / "semantic-metadata.schema.json")
     parser.add_argument("--thesis-profile-out", "--profile-out", dest="profile_out", type=Path)
     parser.add_argument("--profile-schema", type=Path, default=ROOT / "schema" / "thesis-profile.schema.json")
+    parser.add_argument("--tex-overlay", type=Path, help="TeX layout overlay pinned by the converter")
+    parser.add_argument("--tex-overlay-sha256", help="required exact SHA-256 of the consumed overlay")
     args = parser.parse_args(argv)
+    if (args.tex_overlay is None) != (args.tex_overlay_sha256 is None):
+        parser.error("--tex-overlay and --tex-overlay-sha256 must be supplied together")
     try:
         result = extract(args.input, encoding=args.encoding)
     except (OSError, LookupError, UnicodeDecodeError) as exc:
         raise SystemExit(f"cannot decode input TeX as {args.encoding}: {args.input}: {exc}")
+    if args.tex_overlay is not None:
+        try:
+            result = merge_pinned_tex_overlay(result, args.tex_overlay, args.tex_overlay_sha256)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
     errors = load_and_validate(result, args.schema)
     if errors:
         raise SystemExit("invalid semantic metadata:\n" + "\n".join(errors))

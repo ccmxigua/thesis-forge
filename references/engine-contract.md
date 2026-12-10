@@ -726,6 +726,30 @@ For the supported wrapper, pass `--offline-parent-merge-receipt`, the matching
 model; the current conversation is responsible for semantic review when a
 fresh packet set is being reviewed.
 
+### Evidence for template figure captions and pinned layout metadata
+
+An official Word template paragraph is figure-caption evidence only when it
+has a native figure sequence field, or a numbered figure title is anchored
+to a nearby graphic in the same container. Short subfigure labels may
+separate the graphic and its title. Apply the observable paragraph and
+direct formatting of the anchored title, including a title with no named
+style. A caption-named style applied to a note, source line, or list-of-
+figures entry does not make it a figure caption. Missing evidence does not
+resolve a requirement, and an actual caption mismatch still needs review.
+
+An explicit TeX layout overlay contributes its raw `metadata` values only
+when its path and SHA-256 match both the run and the converter's consumed
+input, for fresh conversion and reuse. The semantic receipt records which
+missing fields came from those bytes, without changing the original TeX
+digest. A style, a configured cover-table label/value, or a config default
+cannot supply an identity, degree, or missing date. Distinct explicit TeX
+and overlay values fail closed rather than silently choosing one. Retired
+macros in ordinary TeX comments are not competing values; escaped percent
+characters and the original file digest are preserved. A title configured
+for layout does not establish the thesis's writing language.
+An incomplete profile, unbound source targets, and native acceptance
+remain separate gates.
+
 ### Visible review-draft placeholders
 
 Every ledger item must have one visible `MR-xxxx` marker in the editable DOCX.

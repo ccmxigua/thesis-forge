@@ -10,6 +10,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt
@@ -93,6 +94,67 @@ class TemplateEvidenceTest(unittest.TestCase):
             self.assertEqual(declaration["value"]["body_parts"], ["本人郑重声明：本论文由本人独立完成。"])
             self.assertEqual(declaration["value"]["before_role"], "abstract_title_zh")
             self.assertRegex(artifact["source"]["sha256"], r"^[0-9a-f]{64}$")
+
+
+    def test_caption_role_requires_actual_caption_not_a_caption_named_note(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "official.docx"
+            from PIL import Image
+            figure = root / "fixture.png"
+            Image.new("RGB", (10, 10), "white").save(figure)
+
+            def test_with_font(font):
+                doc = Document()
+                note_style = doc.styles.add_style("FigureCaption", WD_STYLE_TYPE.PARAGRAPH)
+                note_style.font.size = Pt(9)
+                note_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                doc.add_paragraph("图1-1 显示文中引用而非题名。")
+                doc.add_picture(str(figure))
+                doc.add_paragraph("(b)分图2")
+                caption = doc.add_paragraph()
+                caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                text = caption.add_run("图1-1    合成图题")
+                text.font.name = "Times New Roman"
+                text.font.size = Pt(10.5)
+                text._r.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), font)
+                doc.add_paragraph("注：这里是补充说明，不是图题。", note_style)
+                doc.add_paragraph("Source: synthetic document.", note_style)
+                doc.save(path)
+                evidence = extract_template_evidence(path)
+                direct = [item for item in evidence["items"] if item["category"] == "semantic_style"
+                          and item["semantic_role"] == "figure_caption"]
+                self.assertEqual([text for item in direct for text in item["observed_texts"]],
+                                 ["图1-1    合成图题"])
+                self.assertEqual(direct[0]["source_location"]["paragraph"]["paragraph_index"], 3)
+                self.assertEqual(direct[0]["value"]["font"]["cjk"], font)
+                fixed = {item["value"] for item in evidence["items"] if item["category"] == "fixed_text"}
+                self.assertIn("注：这里是补充说明，不是图题。", fixed)
+                self.assertIn("Source: synthetic document.", fixed)
+                observed = [item["exact_text"] for item in evidence["items"]
+                            if item["category"] == "structure" and item["semantic_role"] == "figure_caption"]
+                self.assertEqual(observed, ["图1-1    合成图题"])
+                properties = {"font": {"cjk": "SimHei", "size_pt": 10.5},
+                              "paragraph": {"alignment": "center"}}
+                clause = {"id": "C1", "text": "图题黑体五号居中。", "evidence_ids": ["E1"]}
+                spec = {
+                    "schema_version": "1.0", "source_document": "requirements.docx",
+                    "status": "semantic_resolved", "roles": {"figure_caption": properties},
+                    "requirements": [{"id": "R1", "role": "figure_caption", "properties": properties,
+                                      "evidence_ids": ["E1"], "clause_ids": ["C1"],
+                                      "resolved_by": "llm", "confidence": 1.0}],
+                }
+                _, questions, conflicts, _ = reconcile_template(
+                    spec, [clause], [], evidence, sources=_sources(), fill_silent_values=True,
+                )
+                expected = 0 if font == "黑体" else 1
+                self.assertEqual(len(conflicts), expected)
+                self.assertEqual(len(questions), expected)
+                if expected:
+                    self.assertEqual(questions[0]["template_evidence_ids"], [direct[0]["id"]])
+
+            test_with_font("黑体")
+            test_with_font("宋体")
 
 
 class TemplateReconciliationTest(unittest.TestCase):

@@ -6,6 +6,8 @@
 
 `python scripts/skill_bundle.py build --output /absolute/thesis-skill.zip` 生成显式资源清单和逐文件 SHA256；解包后独立校验。`scripts/skill_runtime.py --request docx` 只读检查依赖及工具版本，不调用模型、不生成或渲染文档。运行依赖固定在 `requirements-runtime.txt`，实测 Python 3.12/Linux。安装及验收边界见 [安装说明](docs/install-dot.md)。源码交付、个人 skill 安装、当前会话真实运行分别记录。
 
+**1.0.4-rc.14：** 修复参考文献上下文误拦正文编号规范。只有原文可核的同主题正向引导和连续编号才能解除此类误拦；明确题录、文献类型标志和已标明的样例区域不转成排版义务。缺少范围证据时保留原有判定，不跳过语义复核或更改运行账本。
+
 **1.0.4-rc.13：** 当前会话可以确认从同一份已核论文 DOCX 中唯一定位的封面字段范围。校方规范引用和论文单元格定位分开绑定；多张相似表格、来源不一致或目标经独立组装而成为另一份文件时，不猜选、不改成全文规则。[适用范围与验收边界](docs/ordered-cover-scope-confirmation.md)。
 
 ## 普通 agent 对话使用（默认入口）

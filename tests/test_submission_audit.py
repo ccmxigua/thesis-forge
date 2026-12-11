@@ -928,5 +928,137 @@ class SubmissionAuditTest(unittest.TestCase):
             self.assertTrue(docx.read_bytes().startswith(b"PK"))
 
 
+# Two exact custom page dimensions, in PDF points, without any native receipt.
+_CUSTOM_PT = (521.575, 737.008)
+_A4_PT = (595.28, 841.89)
+
+
+def synthetic_paper_pdf(path, dimensions, *, rotations=()):
+    import fitz
+
+    with fitz.open() as pdf:
+        for idx, (width, height) in enumerate(dimensions):
+            page = pdf.new_page(width=width, height=height)
+            page.insert_text((90, 180), f"Synthetic geometry fixture page {idx + 1}")
+            if idx < len(rotations):
+                page.set_rotation(rotations[idx])
+        pdf.save(path)
+    return submission_audit._pdf_evidence(path)
+
+
+class RenderedPaperSizeAuditTests(unittest.TestCase):
+    @staticmethod
+    def geometry_checks(payload, rule):
+        failures, observations = submission_audit._render_policy_findings(payload, {"page": rule})
+        return ([f for f in failures if f["code"].startswith("rendered_pdf_page_size")],
+                [o for o in observations if o["code"].startswith("rendered_pdf_page_size")])
+
+    def test_actual_custom_pdf_dimensions_are_checked_not_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = synthetic_paper_pdf(Path(td) / "geometry.pdf", (_CUSTOM_PT, _CUSTOM_PT))
+            self.assertTrue(pdf["readable"])
+            self.assertEqual(pdf["page_count"], 2)
+            failures, observed = self.geometry_checks(pdf, {"size": [184, 260]})
+            self.assertEqual(failures, [])
+            check, = observed
+            self.assertEqual(check["code"], "rendered_pdf_page_size_verified")
+            self.assertEqual(check["checked_page_count"], 2)
+            self.assertAlmostEqual(check["expected_pt"][0], 521.575, places=3)
+            self.assertAlmostEqual(check["expected_pt"][1], 737.008, places=3)
+            self.assertFalse(check["blocking"])
+
+    def test_same_pdf_width_with_wrong_height_fails_at_observed_page(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = synthetic_paper_pdf(Path(td) / "geometry.pdf", (_CUSTOM_PT, (521.575, 755)))
+            failures, observed = self.geometry_checks(pdf, {"size": [184, 260]})
+            self.assertEqual(observed, [])
+            wrong, = failures
+            self.assertEqual(wrong["code"], "rendered_pdf_page_size_mismatch")
+            self.assertEqual([r["page"] for r in wrong["evidence"]], [2])
+            self.assertAlmostEqual(wrong["evidence"][0]["actual_pt"][1], 755.0, places=2)
+
+    def test_later_pdf_a4_page_reaches_render_failure_without_native_approval(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, pdf = root / "geometry.docx", root / "geometry.pdf"
+            make_docx(path)
+            synthetic_paper_pdf(pdf, (_CUSTOM_PT, _A4_PT))
+            report = audit_docx(path, {"page": {"size": [184, 260]}}, {
+                "schema_version": "1.0", "evidence_type": "synthetic_geometry_fixture",
+                "renderer": {"name": "Synthetic only"}, "source_docx": {"sha256": digest(path)},
+                "rendered_pdf": {"path": str(pdf), "sha256": digest(pdf), "page_count": 2},
+            })
+            self.assertFalse(report["submission_ready"])
+            self.assertFalse(report["render_validation"]["rendered_verified"])
+            items = {r["code"]: r for r in report["render_validation"]["failures"]}
+            self.assertIn("invalid_render_evidence_type", items)
+            self.assertIn("renderer_not_microsoft_word", items)
+            self.assertEqual([r["page"] for r in items["rendered_pdf_page_size_mismatch"]["evidence"]], [2])
+
+    def test_numeric_order_stays_strict_except_for_declared_orientation(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = synthetic_paper_pdf(Path(td) / "geometry.pdf", (_CUSTOM_PT,), rotations=(90,))
+            self.assertEqual(pdf["layout"]["pages"][0]["orientation"], "landscape")
+            cases = (
+                ({"size": [184, 260]}, False),
+                ({"size": [184, 260], "orientation": "portrait"}, False),
+                ({"size": [184, 260], "orientation": "landscape"}, True),
+                ({"size": [260, 184]}, True),
+            )
+            for rule, passes in cases:
+                with self.subTest(rule=rule):
+                    failed, observed = self.geometry_checks(pdf, rule)
+                    if passes:
+                        self.assertEqual(failed, [])
+                        self.assertEqual(len(observed), 1)
+                    else:
+                        self.assertEqual([f["code"] for f in failed], ["rendered_pdf_page_size_mismatch"])
+
+    def test_named_paper_retains_aliases_and_rotation_without_orientation_rule(self):
+        cases = (
+            (" A 4 ", _A4_PT),
+            ("letter", (612, 792)),
+            ("LEGAL", (612, 1008)),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for index, (size, dims) in enumerate(cases):
+                with self.subTest(size=size):
+                    pdf = synthetic_paper_pdf(root / f"named-{index}.pdf", (dims,), rotations=(90,))
+                    failures, _ = self.geometry_checks(pdf, {"size": size})
+                    self.assertEqual(failures, [])
+
+    def test_invalid_size_policy_is_blocking_instead_of_silently_unchecked(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = synthetic_paper_pdf(Path(td) / "geometry.pdf", (_CUSTOM_PT,))
+            for invalid in (None, [], [184], [184, "260"], [184, True], [184, 560], [-1, 260],
+                            "[184, 260]", {"width": 184, "height": 260}):
+                with self.subTest(invalid=invalid):
+                    failures, observed = self.geometry_checks(pdf, {"size": invalid})
+                    self.assertEqual(observed, [])
+                    self.assertEqual([f["code"] for f in failures], ["rendered_pdf_page_size_policy_invalid"])
+
+    def test_lost_or_invalid_geometry_cannot_verify_all_rendered_pages(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = synthetic_paper_pdf(Path(td) / "geometry.pdf", (_CUSTOM_PT, _CUSTOM_PT))
+            for damage in ("no_layout", "second_missing", "second_invalid", "second_missing_width"):
+                with self.subTest(damage=damage):
+                    mutant = json.loads(json.dumps(pdf))
+                    if damage == "no_layout":
+                        mutant.pop("layout")
+                    elif damage == "second_missing":
+                        mutant["layout"]["pages"].pop()
+                    elif damage == "second_invalid":
+                        mutant["layout"]["pages"][1]["height_pt"] = "737.008"
+                    else:
+                        mutant["layout"]["pages"][1].pop("width_pt")
+                    failures, observed = self.geometry_checks(mutant, {"size": [184, 260]})
+                    self.assertEqual(observed, [])
+                    item, = failures
+                    self.assertEqual(item["code"], "rendered_pdf_page_size_unobservable")
+                    if damage != "no_layout":
+                        self.assertIn(2, [r["page"] for r in item["evidence"]])
+
+
 if __name__ == "__main__":
     unittest.main()

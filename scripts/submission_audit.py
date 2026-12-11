@@ -24,6 +24,7 @@ from format_spec_validation import load_and_validate
 from header_scope import compile_header_scope_rules
 from header_scope_audit import audit_scoped_headers
 from obligation_submission_gate import audit_obligation_submission_gate
+from paper_size_audit import observed_pdf_dimensions, parse_paper_size
 from render_attestation import load_key, verify as verify_attestation
 from continued_table_acceptance import continuation_geometry_diagnostic
 from artifact_io import atomic_write_text, paths_alias
@@ -190,13 +191,6 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-PAPER_SIZES_PT: dict[str, tuple[float, float]] = {
-    "a4": (595.28, 841.89),
-    "letter": (612.0, 792.0),
-    "legal": (612.0, 1008.0),
-}
 
 
 def _normalized_page_text(value: str) -> str:
@@ -417,6 +411,51 @@ def _pdf_evidence(path: Path) -> dict[str, Any]:
     return result
 
 
+def _rendered_paper_geometry(pdf: dict[str, Any], pages: list[dict[str, Any]],
+                             page_rule: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if "size" not in page_rule:
+        return [], []
+    size = page_rule["size"]
+    try:
+        policy = parse_paper_size(size, page_rule.get("orientation"))
+    except ValueError as exc:
+        return [{"code": "rendered_pdf_page_size_policy_invalid", "reason": str(exc)}], []
+
+    expected = ({"expected_portrait_pt": policy.named_portrait_pt} if policy.name else
+                {"expected_pt": policy.expected_pt})
+    missing = []
+    wrong = []
+    count = pdf.get("page_count")
+    if type(count) is not int or count < 1:
+        missing.append({"page": None, "reason": "missing or invalid independently observed PDF page count"})
+    elif len(pages) < count:
+        missing.append({"page": len(pages) + 1, "through_page": count, "reason": "page geometry was not observed"})
+    elif len(pages) > count:
+        missing.append({"page": count + 1, "through_page": len(pages), "reason": "geometry exceeds independently observed PDF page count"})
+
+    for index, page in enumerate(pages, 1):
+        if not isinstance(page, dict) or type(page.get("page")) is not int or page["page"] != index:
+            missing.append({"page": index, "reason": "missing or out-of-order physical page identity"})
+            continue
+        actual = observed_pdf_dimensions(page.get("width_pt"), page.get("height_pt"))
+        if actual is None:
+            missing.append({"page": index, "reason": "missing, invalid or unsupported observed PDF dimensions"})
+        elif not policy.matches_pdf(actual):
+            wrong.append({"page": index, "actual_pt": actual})
+
+    failures = []
+    if missing:
+        failures.append({"code": "rendered_pdf_page_size_unobservable", "expected": size,
+                         **expected, "evidence": missing})
+    if wrong:
+        failures.append({"code": "rendered_pdf_page_size_mismatch", "expected": size,
+                         **expected, "evidence": wrong})
+    if failures or policy.name:
+        return failures, []
+    return [], [{"code": "rendered_pdf_page_size_verified", "expected": size, **expected,
+                 "checked_page_count": len(pages), "blocking": False}]
+
+
 def _render_policy_findings(pdf: dict[str, Any], spec: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     failures: list[dict[str, Any]] = []
     observations: list[dict[str, Any]] = []
@@ -424,34 +463,14 @@ def _render_policy_findings(pdf: dict[str, Any], spec: dict[str, Any]) -> tuple[
     pages = layout.get("pages") if isinstance(layout.get("pages"), list) else []
     page_rule = spec.get("page") if isinstance(spec.get("page"), dict) else {}
 
-    expected_size = str(page_rule.get("size", "")).strip().lower().replace(" ", "")
-    expected_dimensions = PAPER_SIZES_PT.get(expected_size)
-    if expected_dimensions:
-        tolerance_pt = 2.0
-        mismatches = []
-        for page in pages:
-            actual = (float(page["width_pt"]), float(page["height_pt"]))
-            portrait_expected = expected_dimensions
-            landscape_expected = tuple(reversed(expected_dimensions))
-            matches = any(
-                abs(actual[0] - candidate[0]) <= tolerance_pt
-                and abs(actual[1] - candidate[1]) <= tolerance_pt
-                for candidate in (portrait_expected, landscape_expected)
-            )
-            if not matches:
-                mismatches.append({"page": page["page"], "actual_pt": actual})
-        if mismatches:
-            failures.append({
-                "code": "rendered_pdf_page_size_mismatch",
-                "expected": page_rule.get("size"),
-                "expected_portrait_pt": expected_dimensions,
-                "evidence": mismatches,
-            })
+    size_failures, size_observations = _rendered_paper_geometry(pdf, pages, page_rule)
+    failures.extend(size_failures)
+    observations.extend(size_observations)
 
     expected_orientation = page_rule.get("orientation")
-    if expected_orientation in {"portrait", "landscape"}:
+    if expected_orientation in ("portrait", "landscape"):
         mismatches = [
-            {"page": page["page"], "actual": page["orientation"]}
+            {"page": page["page"], "actual": page.get("orientation")}
             for page in pages if page.get("orientation") != expected_orientation
         ]
         if mismatches:

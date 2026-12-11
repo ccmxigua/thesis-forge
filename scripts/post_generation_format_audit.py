@@ -21,6 +21,8 @@ from typing import Any
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml.ns import qn
+from docx.exceptions import InvalidXmlError
+from paper_size_audit import PaperSize, docx_geometry_is_observable, parse_paper_size
 from semantic_contract import strict_json_dumps, strict_json_read
 
 ALIGNMENT = {
@@ -200,14 +202,28 @@ def role_snapshots(docx: Path, names: dict[str, str]) -> dict[str, dict[str, Any
     }
 
 
-def page_snapshot(docx: Path) -> dict[str, Any]:
-    doc = Document(docx)
+def _section_twips(section: Any) -> tuple[int, int] | None:
+    try:
+        width, height = section.page_width, section.page_height
+        if width is None or height is None:
+            return None
+        pair = width.twips, height.twips
+        return pair if docx_geometry_is_observable(pair) else None
+    except (InvalidXmlError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def _page_snapshot(doc: Any) -> dict[str, Any]:
     if not doc.sections:
         return {}
     section = doc.sections[0]
+    dimensions = _section_twips(section)
+    # Preserve the previous first-section baseline for non-size properties and
+    # when no explicit size is written. A pinned size is audited independently.
     return {
-        "size": "A4" if abs(section.page_width.mm - 210) < 1 and abs(section.page_height.mm - 297) < 1 else None,
-        "orientation": "landscape" if section.page_width > section.page_height else "portrait",
+        "size": "A4" if dimensions and parse_paper_size("A4").matches_docx(dimensions) else None,
+        "orientation": (None if dimensions is None else
+                        "landscape" if dimensions[0] > dimensions[1] else "portrait"),
         "margins_pt": {
             "top": _points(section.top_margin), "bottom": _points(section.bottom_margin),
             "left": _points(section.left_margin), "right": _points(section.right_margin),
@@ -215,6 +231,54 @@ def page_snapshot(docx: Path) -> dict[str, Any]:
             "gutter": _points(section.gutter),
         },
     }
+
+
+def page_snapshot(docx: Path) -> dict[str, Any]:
+    return _page_snapshot(Document(docx))
+
+
+def _size_sections(doc: Any, policy: PaperSize) -> list[dict[str, Any]]:
+    result = []
+    for index, section in enumerate(doc.sections, 1):
+        pair = _section_twips(section)
+        status = ("not_observable" if pair is None else
+                  "pass" if policy.matches_docx(pair) else "fail")
+        item = {"section": index, "actual_twips": list(pair) if pair is not None else None,
+                "status": status}
+        if pair is None:
+            item["reason"] = "missing, invalid or unsupported serialized page dimensions"
+        result.append(item)
+    return result
+
+
+def _size_value(sections: list[dict[str, Any]], policy: PaperSize) -> Any:
+    if policy.name and sections and all(s["status"] == "pass" for s in sections):
+        return policy.name.upper() if policy.name == "a4" else policy.name
+    return {"expected_twips": list(policy.expected_twips), "sections": sections}
+
+
+def _compare_explicit_size(requirement: dict[str, Any], official: Any, generated: Any) -> dict[str, Any]:
+    rule = requirement["size"]
+    row = {"role": "page", "property": "size", "written_requirement": rule,
+           "official_template_value": None, "generated_value": None,
+           "authoritative_source": "written_requirement", "status": "not_observable", "blocking": True}
+    try:
+        policy = parse_paper_size(rule, requirement.get("orientation"))
+    except ValueError as exc:
+        return {**row, "note": str(exc)}
+    generated_sections = _size_sections(generated, policy)
+    official_sections = _size_sections(official, policy) if official is not None else []
+    row["generated_value"] = _size_value(generated_sections, policy)
+    if official is not None:
+        row["official_template_value"] = _size_value(official_sections, policy)
+    if not generated_sections:
+        return {**row, "note": "No serialized DOCX sections expose page dimensions."}
+    if any(item["status"] == "not_observable" for item in generated_sections):
+        return row
+    mismatch = any(item["status"] == "fail" for item in generated_sections)
+    if any(item["status"] == "fail" for item in official_sections):
+        return {**row, "status": "conflict", "blocking": mismatch}
+    return {**row, "status": "fail" if mismatch else "pass", "blocking": mismatch}
 
 
 def comparison_status(path: str, requirement: Any, official: Any, generated: Any) -> tuple[str, bool]:
@@ -275,15 +339,26 @@ def compare_role(role: str, requirement: dict[str, Any], official: dict[str, Any
     return rows
 
 
-def compare_page(requirement: dict[str, Any], official_docx: Path, generated_docx: Path) -> list[dict[str, Any]]:
-    official = flatten(page_snapshot(official_docx))
-    generated = flatten(page_snapshot(generated_docx))
-    required = flatten({key: value for key, value in requirement.items() if key in {"size", "orientation", "margins_pt"}})
+def compare_page(requirement: dict[str, Any], official_docx: Path | None,
+                 generated_docx: Path) -> list[dict[str, Any]]:
+    official_doc = Document(official_docx) if official_docx is not None else None
+    generated_doc = Document(generated_docx)
+    official = flatten(_page_snapshot(official_doc)) if official_doc is not None else {}
+    generated = flatten(_page_snapshot(generated_doc))
+    required = flatten({key: value for key, value in requirement.items() if key in {"orientation", "margins_pt"}})
+    if "size" in requirement:
+        required["size"] = requirement["size"]
+        if isinstance(required["size"], list) and "orientation" not in required:
+            # The written ordered pair already owns physical orientation.
+            # A template-only flag cannot reverse that written requirement.
+            official.pop("orientation", None)
     rows = []
-    for raw_path in sorted(set(required) | set(official)):
-        path = raw_path
+    for path in sorted(set(required) | set(official)):
+        if path == "size" and "size" in requirement:
+            rows.append(_compare_explicit_size(requirement, official_doc, generated_doc))
+            continue
         rule_value, official_value, generated_value = required.get(path), official.get(path), generated.get(path)
-        if rule_value is None and official_value is None:
+        if official_doc is not None and rule_value is None and official_value is None:
             continue
         status, blocking = comparison_status(path, rule_value, official_value, generated_value)
         rows.append({
@@ -319,28 +394,10 @@ def build_report(generated_docx: Path, official_docx: Path, format_spec: Path,
     for role in all_roles:
         rows.extend(compare_role(role, safe_roles.get(role, {}),
                                  official_roles.get(role), generated_roles.get(role)))
-    if requirements_only:
-        # Use an empty disposable official baseline logically; compare_page is
-        # expanded inline so input/template values are not misrepresented as
-        # official requirements.
-        generated_page = flatten(page_snapshot(generated_docx))
-        required_page = flatten({key: value for key, value in spec.get("page", {}).items()
-                                 if key in {"size", "orientation", "margins_pt"}})
-        for path in sorted(required_page):
-            status, blocking = comparison_status(path, required_page[path], None, generated_page.get(path))
-            rows.append({"role": "page", "property": path,
-                         "written_requirement": required_page[path], "official_template_value": None,
-                         "generated_value": generated_page.get(path),
-                         "authoritative_source": "written_requirement", "status": status, "blocking": blocking})
-        if spec.get("page", {}).get("page_number"):
-            rows.append({"role": "page", "property": "page_number",
-                         "written_requirement": spec["page"]["page_number"],
-                         "official_template_value": None, "generated_value": None,
-                         "authoritative_source": "written_requirement", "status": "manual_review",
-                         "blocking": False,
-                         "note": "Page-number fields and rendered sequences are validated by submission/render audits."})
-    else:
-        rows.extend(compare_page(spec.get("page", {}), official_docx, generated_docx))
+    # With no official baseline, preserve a written-only comparison without
+    # mistaking the input/template fallback for authoritative evidence.
+    rows.extend(compare_page(spec.get("page", {}),
+                             None if requirements_only else official_docx, generated_docx))
     for finding in audit_document_font(generated_docx, spec):
         rows.append({**finding, "status": "not_observable" if finding.get("failure_type")
                      == "document_font_not_observable" else "fail", "blocking": True,

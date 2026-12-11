@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.16",
+  "version": "1.0.4-rc.17",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -186,6 +186,7 @@
     "scripts/pdf_visual_audit.py",
     "scripts/pending_source_work.py",
     "scripts/pipeline_finding.py",
+    "scripts/paper_size_audit.py",
     "scripts/post_generation_format_audit.py",
     "scripts/post_render_acceptance.py",
     "scripts/postprocess_docx.py",

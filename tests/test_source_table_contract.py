@@ -533,5 +533,105 @@ class SourceTableContractTests(unittest.TestCase):
                              "source_table_contract_conflicts_with_format_spec")
 
 
+class SourceTableBorderEquivalenceTests(unittest.TestCase):
+    legacy = {
+        "style": "three_line", "scope": "captioned_tables", "caption_position": "above",
+        "remove_vertical_borders": True,
+        "top_border_pt": 1.5, "header_border_pt": 0.5, "bottom_border_pt": 1.5,
+    }
+    edges = {
+        "top": 1.5, "header": 0.5, "bottom": 1.5,
+        "left": 0, "right": 0, "inside_h": 0, "inside_v": 0,
+    }
+
+    def _compile(self, root, tables, rule, *, tamper_source=False):
+        source, clauses_path, spec_path, manifest_path, clauses = make_bundle(Path(root))
+        spec = json.loads(spec_path.read_text())
+        spec["tables"] = copy.deepcopy(tables)
+        spec["requirements"] = [{
+            "id": "R-local-border", "role": "table",
+            "clause_ids": ["C-three", "C-widths"], "evidence_ids": ["E-three", "E-widths"],
+            "properties": copy.deepcopy(rule),
+        }]
+        spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        if tamper_source:
+            document = Document(source)
+            document.add_paragraph("Unauthorised fixture change")
+            document.save(source)
+        _, binding = resolve_bound_requirement_docx(manifest_path, clauses_path, spec_path)
+        before = copy.deepcopy(spec)
+        result = compile_source_table_contract(source, clauses, spec, source_binding=binding)
+        return result, spec, before, binding
+
+    def _assert_compiled(self, result, spec, before, binding):
+        self.assertEqual(binding["status"], "verified")
+        self.assertEqual(result["status"], "compiled", result["findings"])
+        self.assertEqual(result["requirement_id"], "R-local-border")
+        self.assertEqual(spec["tables"], {**self.legacy, "border_widths_pt": self.edges})
+        self.assertEqual(spec["requirements"], before["requirements"])
+        self.assertTrue(all(row["status"] == "pending_execution"
+                            and row["requirement_ids"] == ["R-local-border"]
+                            for row in spec["clause_compliance"]))
+
+    def test_compiler_accepts_effective_legacy_borders_in_top_level_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Isolate the first comparison: the existing requirement already
+            # uses the canonical explicit edge map accepted by rc.15.
+            result = self._compile(tmp, self.legacy, {"border_widths_pt": self.edges})
+            self._assert_compiled(*result)
+
+    def test_compiler_accepts_effective_legacy_borders_in_linked_requirement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Isolate the second comparison: the top-level contract already
+            # supplies all canonical edges, the linked requirement does not.
+            canonical = {**self.legacy, "border_widths_pt": self.edges}
+            result = self._compile(tmp, canonical, self.legacy)
+            self._assert_compiled(*result)
+
+    def test_non_equivalent_top_level_contracts_remain_blocked_without_writes(self):
+        cases = (
+            {**self.legacy, "header_border_pt": 0.75},
+            {**self.legacy, "top_border_pt": 1.25, "border_widths_pt": self.edges},
+            {k: v for k, v in self.legacy.items() if k != "top_border_pt"},
+            {**self.legacy, "scope": "all_tables"},
+            {**self.legacy, "caption_position": "below"},
+            {**self.legacy, "remove_vertical_borders": False},
+            {**self.legacy, "border_widths_pt": {**self.edges, "inside_h": 0.25}},
+        )
+        for tables in cases:
+            with self.subTest(tables=tables), tempfile.TemporaryDirectory() as tmp:
+                result, spec, before, _ = self._compile(tmp, tables, {"border_widths_pt": self.edges})
+                self.assertEqual(result["status"], "blocked", result)
+                self.assertEqual(result["findings"][0]["code"], "source_table_contract_conflicts_with_format_spec")
+                self.assertEqual(spec, before)
+
+    def test_linked_requirement_cannot_hide_real_width_or_scope_differences(self):
+        canonical = {**self.legacy, "border_widths_pt": self.edges}
+        cases = (
+            {"border_widths_pt": self.edges, "scope": "all_tables"},
+            {"border_widths_pt": self.edges, "caption_position": "below"},
+            {"border_widths_pt": self.edges, "header_border_pt": 0.75},
+            {"border_widths_pt": {**self.edges, "left": 0.25}},
+            {"border_widths_pt": {"top": 1.5, "header": 0.5, "bottom": 1.5}},
+            {k: v for k, v in self.legacy.items() if k != "header_border_pt"},
+            {**self.legacy, "remove_vertical_borders": False},
+        )
+        for rule in cases:
+            with self.subTest(rule=rule), tempfile.TemporaryDirectory() as tmp:
+                result, spec, before, _ = self._compile(tmp, canonical, rule)
+                self.assertEqual(result["status"], "blocked", result)
+                self.assertEqual(result["findings"][0]["code"], "source_table_requirement_conflict")
+                self.assertEqual(spec, before)
+
+    def test_equivalence_does_not_rescue_a_tampered_source_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, spec, before, binding = self._compile(
+                tmp, self.legacy, self.legacy, tamper_source=True,
+            )
+            self.assertEqual(binding["status"], "blocked")
+            self.assertEqual(result["status"], "blocked")
+            self.assertEqual(spec, before)
+
+
 if __name__ == "__main__":
     unittest.main()

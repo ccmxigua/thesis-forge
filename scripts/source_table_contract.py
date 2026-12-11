@@ -552,6 +552,41 @@ def _official_template_caption_position(template_docx: Path) -> dict[str, Any]:
     }
 
 
+def _matches_three_line_contract(
+    properties: Any, contract: dict[str, Any], *, require_scope: bool,
+) -> bool:
+    """Compare declared widths; only disabled side and interior strokes default to zero."""
+    if not isinstance(properties, dict) or not properties.keys() <= contract.keys():
+        return False
+    for key in ("style", "scope", "caption_position", "remove_vertical_borders"):
+        if key not in properties:
+            if require_scope:
+                return False
+        elif type(properties[key]) is not type(contract[key]) or properties[key] != contract[key]:
+            return False
+
+    widths = properties.get("border_widths_pt", {})
+    expected = contract["border_widths_pt"]
+    if not isinstance(widths, dict) or not widths.keys() <= expected.keys():
+        return False
+    horizontal_keys = {"top": "top_border_pt", "header": "header_border_pt", "bottom": "bottom_border_pt"}
+    implicit_disabled_edges = (
+        properties.get("style") == "three_line" and properties.get("remove_vertical_borders") is True
+    )
+    for edge, width in expected.items():
+        declared = [widths[edge]] if edge in widths else []
+        legacy_key = horizontal_keys.get(edge)
+        if legacy_key in properties:
+            declared.append(properties[legacy_key])
+        if not declared:
+            if legacy_key is not None or not implicit_disabled_edges or width != 0:
+                return False
+        elif any(type(value) not in (int, float) or value != width for value in declared):
+            # Do not let an explicit override hide a contradictory legacy value.
+            return False
+    return True
+
+
 def compile_source_table_contract(
     source_docx: Path,
     clauses: list[dict[str, Any]],
@@ -679,24 +714,25 @@ def compile_source_table_contract(
         "border_widths_pt": border_widths,
     }
     existing = spec.get("tables")
-    if existing and existing != contract:
+    if existing and not _matches_three_line_contract(existing, contract, require_scope=True):
         return {"status": "blocked", "source_clauses": source_records, "contract": None,
                 "findings": [{"code": "source_table_contract_conflicts_with_format_spec",
                               "existing": copy.deepcopy(existing), "derived": contract}]}
-    spec["tables"] = copy.deepcopy(contract)
 
     requirement_id = "RSC-" + hashlib.sha256("\0".join(clause_ids).encode("utf-8")).hexdigest()[:16]
+    matching = [r for r in spec.get("requirements", []) if set(r.get("clause_ids", [])) & set(clause_ids)]
+    if any(r.get("role") != "table"
+           or not _matches_three_line_contract(r.get("properties"), contract, require_scope=False)
+           for r in matching):
+        return {"status": "blocked", "source_clauses": source_records,
+                "contract": contract, "findings": [{
+                    "code": "source_table_requirement_conflict",
+                    "reason": "existing requirements for the source border clauses differ from the compiled contract",
+                }]}
+
+    spec["tables"] = copy.deepcopy(contract)
     requirements = spec.setdefault("requirements", [])
-    matching = [r for r in requirements if set(r.get("clause_ids", [])) & set(clause_ids)]
     if matching:
-        if any(r.get("role") != "table"
-               or r.get("properties", {}).get("border_widths_pt") != border_widths
-               for r in matching):
-            return {"status": "blocked", "source_clauses": source_records,
-                    "contract": contract, "findings": [{
-                        "code": "source_table_requirement_conflict",
-                        "reason": "existing requirements for the source border clauses differ from the compiled contract",
-                    }]}
         requirement_id = str(matching[0]["id"])
     else:
         requirements.append({

@@ -33,6 +33,14 @@ def parse_paper_spacing(text: str):
         "toc_title":{"paragraph":{"line_spacing":{"type":"multiple","value":toc,"unit":"multiple"}}},
     }
 
+
+def _effective_line_spacing(spacing: object) -> object:
+    """Canonicalize only the valid 1.5× alias; do not coerce values or units."""
+    if spacing == {"type": "one_point_five", "value": 1.5, "unit": "multiple"}:
+        return {"type": "multiple", "value": 1.5, "unit": "multiple"}
+    return spacing
+
+
 def compile_source_paper_spacing(source: Path, clauses: list[dict], spec: dict, *, source_binding: dict) -> dict:
     candidates=[c for c in clauses if isinstance(c,dict) and _SIGNAL.search(str(c.get("text","")))]
     if not candidates:return {"status":"not_applicable"}
@@ -58,7 +66,8 @@ def compile_source_paper_spacing(source: Path, clauses: list[dict], spec: dict, 
             target=target.setdefault("paragraph",{})
             value=props["paragraph"]["line_spacing"]
             existing=target.get("line_spacing")
-            if existing is not None and existing!=value:return blocked(role+" spacing conflicts")
+            if existing is not None and _effective_line_spacing(existing) != _effective_line_spacing(value):
+                return blocked(role+" spacing conflicts")
             target["line_spacing"]=value
         ident="RPS-"+hashlib.sha256((clause["id"]+"\0"+role).encode()).hexdigest()[:16]
         new.append({"id":ident,"role":role,"properties":props,"clause_ids":[clause["id"]],

@@ -88,6 +88,7 @@ from source_obligation_compiler import (
     materialize_known_source_verification,
     materialize_source_verification_classifications,
     materialize_source_keyword_constraints,
+    keyword_source_scope,
     materialize_publication_default_policy,
     materialize_soft_keyword_count_guidance,
 )
@@ -1082,7 +1083,160 @@ def audit_clause_source_coverage(
     }
 
 
-def identify_role(text: str) -> tuple[str | None, list[str]]:
+_KEYWORD_STYLE_SUBJECT = re.compile(r"关键词|关键字|\bkey\s*words?\b", re.I)
+_PRINTED_KEYWORD_LABEL = re.compile(
+    r"(?:打印|书写|标注|标为|写作)\s*[“\"‘']\s*(?:关键词|关键字|key\s*words?)"
+    r"\s*[:：]?\s*[”\"’']", re.I,
+)
+_ABSTRACT_STYLE_LANGUAGE = {
+    "zh": re.compile(r"(?:中文|汉语)\s*摘要|\bchinese(?:[- ]language)?\s+abstract\b", re.I),
+    "en": re.compile(r"(?:英文|英语)\s*摘要|\benglish(?:[- ]language)?\s+abstract\b", re.I),
+}
+_ABSTRACT_HEADING_STYLE = re.compile(
+    r"摘\s*要\s*(?:部分\s*)?(?:的\s*)?(?:[“\"‘']?abstract[”\"’']?\s*)?(?:题头|标题|题目|两字|二字)|"
+    r"题头为[“\"]?(?:摘\s*要|abstract)|\babstract\s+(?:title|heading)\b", re.I,
+)
+_ABSTRACT_BODY_STYLE = re.compile(
+    r"摘\s*要\s*(?:部分\s*)?(?:的\s*)?(?:正\s*文|内\s*容)|\babstract\s+(?:body|text|content)\b", re.I,
+)
+_FRONT_MATTER_HEADING = re.compile(
+    r"\s*(?:[（(][一二三四五六七八九十百零〇两\d]+[）)]\s*)?"
+    r"(?:封面|外封面|扉页|内封面|题名页|(?:中文|英文|英语|汉语)?摘\s*要|abstract|"
+    r"目录|table\s+of\s+contents|正文|参考文献|致谢|附录)\s*[:：]?\s*", re.I,
+)
+
+
+def _local_source_range(clause: dict[str, Any]) -> tuple[str, int, int] | None:
+    span = clause.get("source_span")
+    source = clause.get("source_evidence_text")
+    if not isinstance(span, dict) or not isinstance(source, str):
+        return None
+    start, end = span.get("start_offset"), span.get("end_offset")
+    if not (type(start) is int and type(end) is int and 0 <= start < end <= len(source)
+            and source[start:end] == span.get("text")):
+        return None
+    return source, start, end
+
+
+def _style_continuation_subject(clause: dict[str, Any], text: str) -> str:
+    """Recover a subject only for the split phrase “大纲级别正文文本”."""
+    observed = _local_source_range(clause)
+    if observed is None or not re.match(r"^正文文本(?:[，,、\s]|$)", text):
+        return text
+    source, start, _ = observed
+    # Use the typed subject, never values, from the same sentence of the
+    # same verified evidence paragraph. Ordinary 正文 text cannot inherit it.
+    lead = re.split(r"[。；;\n]", source[:start])[-1]
+    return lead if re.search(r"大纲级别\s*[:：]?\s*$", lead) else text
+
+
+def _front_matter_style_roles(text: str, clause: dict[str, Any] | None) -> list[str]:
+    """Bind local abstract typography without using the neighboring section."""
+    focus = _style_continuation_subject(clause, text) if clause is not None else text
+    if _KEYWORD_STYLE_SUBJECT.search(focus):
+        scope, _, ambiguous = keyword_source_scope(clause if clause is not None else {"text": focus})
+        if ambiguous:
+            return ["keywords_zh", "keywords_en"]
+        return [scope] if scope else []
+    subjects = [(m.start(), part) for part, pattern in (
+        ("title", _ABSTRACT_HEADING_STYLE), ("body", _ABSTRACT_BODY_STYLE),
+    ) for m in pattern.finditer(focus)]
+    if not subjects:
+        return []
+    # A continuation follows the nearest exact subject, e.g. the body in
+    # "摘要两字下空一行为摘要内容". The leading title is not its target.
+    part = max(subjects)[1] if focus != text else (
+        "title" if any(kind == "title" for _, kind in subjects) else "body"
+    )
+    from_text = [lang for lang, marker in _ABSTRACT_STYLE_LANGUAGE.items() if marker.search(focus)]
+    if not from_text and re.search(r"\babstract\b", focus, re.I):
+        from_text = ["en"]
+    paragraph = str(clause.get("source_text_full") or "") if clause is not None else ""
+    from_paragraph = [lang for lang, marker in _ABSTRACT_STYLE_LANGUAGE.items() if marker.search(paragraph)]
+    return [f"abstract_{part}_{lang}" for lang in (from_text or from_paragraph or ["zh"])]
+
+
+_KEYWORD_VALUES_AT_START = re.compile(
+    r"^(?:(?:其后|随后)\s*)?(?:(?:(?:中文|汉语|英文|英语)\s*)?(?:关键词|关键字)"
+    r"\s*(?:的)?(?:内容|词值|取值|值)|词值|\bkey\s*word\s+values?\b)", re.I,
+)
+_UNQUALIFIED_BODY_STYLE = re.compile(
+    r"^正文\s*(?:用|使用|采用|为|字体|字号|宋体|黑体|小?[一二三四五六]号)", re.I,
+)
+
+
+def _commas_outside_quotes(text: str) -> list[int]:
+    openings = {"“": "”", "‘": "’", '"': '"'}
+    closing: list[str] = []
+    commas: list[int] = []
+    for index, char in enumerate(text):
+        if closing and char == closing[-1]:
+            closing.pop()
+        elif char in openings:
+            closing.append(openings[char])
+        elif not closing and char in "，,":
+            commas.append(index)
+    return commas
+
+
+def _printed_keyword_label_overlaps(clause: dict[str, Any]) -> bool:
+    observed = _local_source_range(clause)
+    if observed is None:
+        return False
+    source, start, end = observed
+    return any(m.start() < end and start < m.end() for m in _PRINTED_KEYWORD_LABEL.finditer(source))
+
+
+def _front_matter_style_units(
+    text: str, clause: dict[str, Any],
+) -> list[tuple[str, list[str] | None, bool]]:
+    """Project local style units without rewriting source clauses or offsets."""
+    bound_label = bool(_PRINTED_KEYWORD_LABEL.search(text)) or _printed_keyword_label_overlaps(clause)
+    single = [(text, None, bound_label)]
+    if not re.search(r"[，,]", text):
+        return single
+    commas = _commas_outside_quotes(text)
+    if not commas:
+        return single
+    first = _front_matter_style_roles(text[:commas[0]].strip(), clause)
+    if not first and not bound_label:
+        return single
+    keyword_roles = [r for r in first if r.startswith("keywords_")]
+    abstract_body_candidates = sorted({
+        role.replace("abstract_title_", "abstract_body_") for role in first
+        if role.startswith("abstract_")
+    })
+    boundaries: list[tuple[int, list[str] | None]] = []
+    for pos in commas:
+        following = text[pos+1:].lstrip()
+        local_subject = re.sub(r"^(?:中文|汉语|英文|英语)\s*(?=摘\s*要)", "", following)
+        if _ABSTRACT_HEADING_STYLE.match(local_subject) or _ABSTRACT_BODY_STYLE.match(local_subject):
+            boundaries.append((pos, None))
+        elif _KEYWORD_VALUES_AT_START.match(following) and (keyword_roles or bound_label):
+            # Explicitly named language wins; otherwise stay within this
+            # evidence or hold if the language of its keyword values is open.
+            local = re.match(r"^(?:(?:其后|随后)\s*)?((?:中文|汉语|英文|英语))\s*(?:关键词|关键字)", following)
+            if local:
+                candidates = ["keywords_en" if local[1] in {"英文", "英语"} else "keywords_zh"]
+            else:
+                language, _, ambiguous = keyword_source_scope(clause)
+                candidates = ([language] if language else ["keywords_zh", "keywords_en"] if ambiguous else keyword_roles)
+            boundaries.append((pos, candidates or ["keywords_zh", "keywords_en"]))
+        elif _UNQUALIFIED_BODY_STYLE.match(following) and abstract_body_candidates:
+            boundaries.append((pos, [*abstract_body_candidates, "body_text"]))
+    if not boundaries:
+        return single
+    units = []
+    start, candidates, label = 0, None, bound_label
+    for stop, next_candidates in [*boundaries, (len(text), None)]:
+        unit = text[start:stop].strip()
+        if unit:
+            units.append((unit, candidates, label))
+        start, candidates, label = stop+1, next_candidates, False
+    return units
+
+
+def identify_role(text: str, *, clause: dict[str, Any] | None = None) -> tuple[str | None, list[str]]:
     # Heading words inside a dynamic-header description are field references,
     # not a new heading-format requirement.
     if "页眉" in text:
@@ -1091,6 +1245,9 @@ def identify_role(text: str) -> tuple[str | None, list[str]]:
     # not to an unknown paragraph role.
     if re.search(r"页码.*?(?:字体|字号|数字两侧|修饰线)", text):
         return "footer", ["footer"]
+    scoped = _front_matter_style_roles(text, clause)
+    if scoped:
+        return (scoped[0] if len(scoped) == 1 else None), scoped
     for role, pattern in ROLE_PATTERNS:
         if re.search(pattern, text, re.I):
             return role, [role]
@@ -1115,12 +1272,20 @@ def infer_role_from_context(clause: dict[str, Any], text: str) -> str | None:
     evidence and explicit numbering syntax; they do not guess among arbitrary
     body styles.
     """
-    before = " ".join(clause.get("context_before", [])[-2:])
+    prior = clause.get("context_before", [])[-2:]
+    for i in range(len(prior) - 1, -1, -1):
+        if _FRONT_MATTER_HEADING.fullmatch(prior[i]):
+            prior = prior[i:]
+            break
+    before = " ".join(prior)
     # For front-cover/title-page fragments, the next section's abstract
     # heading must not bind the current typography to an abstract role.
     # Keep same-section context and leave the other role fallbacks unchanged.
     following = clause.get("context_after", [])[:2]
-    prior = clause.get("context_before", [])[-2:]
+    for i, fragment in enumerate(following):
+        if _FRONT_MATTER_HEADING.fullmatch(fragment):
+            following = following[:i]
+            break
     if any(re.fullmatch(r"\s*(?:[（(][一二三四五六七八九十百\d]+[）)]\s*)?(?:封面|外封面|扉页|内封面)\s*", p) for p in prior):
         for i, fragment in enumerate(following):
             if re.match(r"^\s*(?:[（(][一二三四五六七八九十百\d]+[）)]|第[一二三四五六七八九十百\d]+[章节篇部])\s*\S", fragment):
@@ -1158,6 +1323,18 @@ def infer_role_from_context(clause: dict[str, Any], text: str) -> str | None:
     return None
 
 
+def _front_matter_roman_numbering(text: str) -> bool:
+    if not re.search(r"前置|摘要|目录|\bfront[- ]matter\b", text, re.I):
+        return False
+    # “Roman” as part of a font name must never become a page-number scheme.
+    # Retain legacy “页码用 Roman” only when the numbering subject is explicit.
+    return bool(re.search(
+        r"罗马数字|\broman\s+numerals?\b|"
+        r"(?:页码|\bpage\s+number(?:s|ing)?\b)\s*(?:采用|使用|用|为|[:：]|uses?\b|in\b)?"
+        r"\s*(?:[大小]写\s*)?roman\b", text, re.I,
+    ))
+
+
 def _non_page_text(text: str) -> str:
     """Return only fragments that may describe paragraph-role formatting.
 
@@ -1172,7 +1349,7 @@ def _non_page_text(text: str) -> str:
         r"(?:上|下|左|右)(?:页)?边距|装订线|"
         r"页眉(?:距(?:页边|边界|顶端))|页脚(?:距(?:页边|边界|底端))|"
         r"首页不同|首页(?:页眉页脚)?另设|奇偶页不同|"
-        r"页码|(?:前置|摘要|目录).*?(?:罗马数字|Roman)|"
+        r"页码|\bpage\s+number(?:s|ing)?\b|"
         r"正文.*?(?:阿拉伯数字|decimal))",
         re.I,
     )
@@ -1188,7 +1365,7 @@ def _non_page_text(text: str) -> str:
             in_page_number_style = False
             retained.append(fragment)
             continue
-        if page_only.search(fragment):
+        if page_only.search(fragment) or _front_matter_roman_numbering(fragment):
             in_page_number_style = bool(re.search(r"^页码.{0,30}(?:底端|底部|顶端|顶部|页脚|页眉)", fragment))
             continue
         if in_page_number_style and re.match(
@@ -1275,7 +1452,7 @@ def parse_properties(text: str) -> dict[str, Any]:
             _set_nested(out, ("font", "size_pt"), SIZE_PT[m.group(1)])
     else:
         m = re.search(r"(\d+(?:\.\d+)?)\s*(?:磅|pt)(?:字|字体|字号)?", text, re.I)
-        if (m and not re.search(r"(?:行距|段前|段后|页边距|边距|距).*?" + re.escape(m.group(0)), text)
+        if (m and not re.search(r"(?:行距|固定值|首行缩进|段前|段后|页边距|边距|距).*?" + re.escape(m.group(0)), text)
                 and not re.search(re.escape(m.group(0)) + r"\s*(?:文武线|武文线|线粗|边线|横线)", text)
                 and not re.search(r"(?:线粗|边线|横线).*?" + re.escape(m.group(0)), text)):
             _set_nested(out, ("font", "size_pt"), float(m.group(1)))
@@ -1398,7 +1575,7 @@ def parse_page_properties(text: str) -> dict[str, Any]:
         out.setdefault("page_number", {})["alignment"] = "center"
     if not toc_listing and re.search(r"页码.*(?:右对齐|右侧)", text): out.setdefault("page_number", {})["alignment"] = "right"
     if not toc_listing and re.search(r"页码.*(?:左对齐|左侧)", text): out.setdefault("page_number", {})["alignment"] = "left"
-    if re.search(r"前置|摘要|目录", text) and re.search(r"罗马数字|Roman", text, re.I):
+    if _front_matter_roman_numbering(text):
         out.setdefault("page_number", {})["front_matter_format"] = "roman"
     if re.search(r"正文", text) and re.search(r"阿拉伯数字|decimal", text, re.I):
         out.setdefault("page_number", {})["body_format"] = "decimal"
@@ -1964,9 +2141,14 @@ def build_rule_result(
         clause.get("id"): clause for clause in scope_clauses
         if isinstance(clause, dict) and clause.get("id")
     }
-    for clause in clauses:
-        page_props = parse_page_properties(clause["text"])
-        role_text = _non_page_text(clause["text"]) if page_props else clause["text"]
+    def style_units():
+        for clause in clauses:
+            page = parse_page_properties(clause["text"])
+            text = _non_page_text(clause["text"]) if page else clause["text"]
+            for index, unit in enumerate(_front_matter_style_units(text, clause)):
+                yield clause, unit, page if index == 0 else {}
+
+    for clause, (role_text, local_candidates, bound_label), page_props in style_units():
         # The exact whole-source compiler owns its complete recognized font
         # vocabulary; the broader style parser need not know every spelling.
         global_font = compile_document_latin_font(role_text)
@@ -1983,18 +2165,30 @@ def build_rule_result(
             requirements.append(req)
         if not props:
             continue
-        role, candidates = ("all_text", ["all_text"]) if global_font else identify_role(role_text)
+        if global_font:
+            role, candidates = "all_text", ["all_text"]
+        elif local_candidates is not None:
+            candidates = local_candidates
+            role = candidates[0] if len(candidates) == 1 else None
+        else:
+            role, candidates = identify_role(role_text, clause=clause)
         if role is None and not candidates:
             role = infer_role_from_context(clause, role_text)
             if role is not None:
                 candidates = [role]
-        if role is None:
-            scope_diagnosis = diagnose_source_scope_reference(clause, scope_clauses)
+        # Shared keyword fonts apply to the values, not to printed labels.
+        # Preserve the exact label clause for scoped review instead.
+        printed_label = role in {"keywords_zh", "keywords_en"} and bound_label
+        if role is None or printed_label:
+            scope_diagnosis = None if printed_label else diagnose_source_scope_reference(clause, scope_clauses)
             questions.append({
                 "question_id": f"Q{len(questions)+1:04d}", "clause_id": clause["id"],
                 "question": (
-                    "该格式要求所指的来源范围未能唯一绑定；请指定确切章节、段落或表格条目。"
-                    if scope_diagnosis else "该格式要求对应哪个语义角色？"
+                    "这条只规定了实际打印的关键词标签；须单独核对标签范围，不能套用到词值。"
+                    if printed_label else (
+                        "该格式要求所指的来源范围未能唯一绑定；请指定确切章节、段落或表格条目。"
+                        if scope_diagnosis else "该格式要求对应哪个语义角色？"
+                    )
                 ), "source_text": clause["text"],
                 "candidate_roles": candidates or ["unknown"], "evidence_ids": clause["evidence_ids"],
                 "context_before": clause["context_before"], "context_after": clause["context_after"],
@@ -5556,7 +5750,7 @@ def _analyse(args: argparse.Namespace) -> int:
     }
     if official_template_evidence is not None and not args.prepare_host_review:
         def question_role_candidates(clause: dict[str, Any]) -> list[str]:
-            role, candidates = identify_role(str(clause.get("text") or ""))
+            role, candidates = identify_role(str(clause.get("text") or ""), clause=clause)
             if role is None and not candidates:
                 inferred = infer_role_from_context(clause, str(clause.get("text") or ""))
                 return [inferred] if inferred else []

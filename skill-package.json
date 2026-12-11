@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.14",
+  "version": "1.0.4-rc.15",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -303,6 +303,7 @@
     "tests/test_continued_table_acceptance.py",
     "tests/test_continued_table_legacy_gate.py",
     "tests/test_dual_native_release.py",
+    "tests/test_abstract_preextract_scope.py",
     "tests/test_bilingual_clause_scope.py",
     "tests/test_durable_checkpoint.py",
     "tests/test_durable_checkpoint_entrypoint.py",

@@ -24,8 +24,10 @@ from format_spec_validation import load_and_validate
 from header_scope import compile_header_scope_rules
 from header_scope_audit import audit_scoped_headers
 from obligation_submission_gate import audit_obligation_submission_gate
+from page_field_ops import inspect_docx
 from paper_size_audit import observed_pdf_dimensions, parse_paper_size
 from render_attestation import load_key, verify as verify_attestation
+from section_model import SectionPlanError, compile_section_plan
 from continued_table_acceptance import continuation_geometry_diagnostic
 from artifact_io import atomic_write_text, paths_alias
 from semantic_contract import sha256_json, strict_json_dumps, strict_json_read
@@ -1035,7 +1037,43 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                 }
                 per_section_failures = []
                 configured_format = {"decimal": "decimal", "roman": "lowerRoman", "roman_upper": "upperRoman"}
-                selector = page_rule.get("body_start_selector", {}) if isinstance(page_rule.get("body_start_selector"), dict) else {}
+                explicit_front = "front_matter_start_selector" in page_rule
+                explicit_plan = None
+                explicit_evidence = None
+                if explicit_front:
+                    # Resolve the declared boundary on the same serialized
+                    # snapshot, via the writer's exact selector/TOC rules.
+                    # Observed PAGE fields are evidence, not boundary authority.
+                    plan_findings = []
+                    if not isinstance(page_rule["front_matter_start_selector"], dict):
+                        plan_findings.append({"code": "front_selector_invalid",
+                                              "message": "Expected an explicit front selector object."})
+                    else:
+                        explicit_evidence = inspect_docx(docx_path, archive=zf)
+                        try:
+                            plan = compile_section_plan(spec, explicit_evidence)
+                        except SectionPlanError as exc:
+                            plan_findings.append({"code": "page_section_plan_unobservable", "message": str(exc)})
+                        else:
+                            if not plan["valid"]:
+                                plan_findings.extend(plan["findings"])
+                            elif plan["section_count"] != len(section_evidence):
+                                plan_findings.append({
+                                    "code": "section_count_mismatch", "expected": plan["section_count"],
+                                    "actual": len(section_evidence),
+                                })
+                            else:
+                                explicit_plan = plan
+                    if explicit_plan is None:
+                        issues.append(_issue(
+                            "page_number_explicit_section_plan_invalid", "critical",
+                            "The explicit front/body numbering boundaries could not be assigned safely to the serialized DOCX.",
+                            {"findings": plan_findings},
+                        ))
+
+                selector = page_rule.get("body_start_selector", {}) if (
+                    not explicit_front and isinstance(page_rule.get("body_start_selector"), dict)
+                ) else {}
                 strategy = selector.get("strategy")
                 body_start = int(selector.get("section_index", 1)) if strategy == "section_index" else 1
                 if strategy in {"first_heading_1", "heading_text"}:
@@ -1091,14 +1129,9 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                             "The configured body-start selector matched multiple paragraphs; page numbering cannot be assigned safely.",
                             {"selector": selector, "matches": selector_matches[:20]},
                         ))
-                # A thesis can intentionally leave title/declaration sections
-                # unnumbered and begin Roman numbering at the abstract.  The
-                # compact format spec records the front numbering start but has
-                # no separate front-start selector.  Treat leading sections as
-                # intentionally unnumbered only when a later front section
-                # provides strong serialized evidence: an explicit restart at
-                # the configured start value and a PAGE field with the required
-                # switch.  This does not excuse gaps after numbering begins.
+                # Legacy no-selector rules still infer an unnumbered prefix
+                # only from an explicit restart plus the expected PAGE switch.
+                # Never use that inference to override an explicit boundary.
                 first_numbered_front_section = 1
                 expected_front = configured_format.get(
                     str(page_rule.get("front_matter_format")),
@@ -1106,7 +1139,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                 )
                 expected_front_switch = format_switch.get(str(expected_front))
                 configured_front_start = str(page_rule.get("front_matter_start", 1))
-                for candidate in section_evidence:
+                for candidate in section_evidence if not explicit_front else ():
                     if candidate["section"] >= body_start:
                         break
                     default_part = candidate.get("footers", {}).get("default")
@@ -1121,15 +1154,48 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                     if candidate.get("page_number_start") == configured_front_start and switch_ok:
                         first_numbered_front_section = candidate["section"]
                         break
-                for section in section_evidence:
-                    configured = (page_rule.get("front_matter_format") if section["section"] < body_start
-                                  else page_rule.get("body_format"))
-                    expected_format = configured_format.get(str(configured), configured)
+                # An invalid explicit plan is already a critical finding;
+                # do not assign alternate zones from the observed footers.
+                for section in section_evidence if not explicit_front or explicit_plan is not None else ():
+                    index = section["section"]
+                    required_variants = ["default"]
+                    if section.get("different_first_page"):
+                        required_variants.append("first")
+                    if section.get("different_odd_even"):
+                        required_variants.append("even")
                     actual_section_format = section.get("page_number_format")
-                    if expected_format in {None, "none"}:
-                        continue
-                    if section["section"] < first_numbered_front_section:
-                        continue
+                    if explicit_plan is not None:
+                        planned = explicit_plan["sections"][index - 1]
+                        actual_start = explicit_evidence["sections"][index - 1]["page_number"]["start"]
+                        expected_format = planned["ooxml_format"]
+                        expected_start = planned["start"] if planned["restart"] else None
+                        if actual_start != expected_start or (not planned["numbered"] and actual_section_format is not None):
+                            per_section_failures.append({
+                                "section": index, "variant": "section_properties", "footer_part": None,
+                                "section_page_format": actual_section_format,
+                                "expected_section_page_format": expected_format,
+                                "expected_field_switch": format_switch.get(str(expected_format)),
+                                "actual_page_instructions": [], "actual_start": actual_start,
+                                "expected_start": expected_start,
+                            })
+                        if not planned["numbered"]:
+                            for variant in required_variants:
+                                part = section["footers"].get(variant)
+                                instructions = story_evidence.get(part or "", {}).get("fields", {}).get("PAGE", [])
+                                if instructions:
+                                    per_section_failures.append({
+                                        "section": index, "variant": variant, "footer_part": part,
+                                        "section_page_format": actual_section_format,
+                                        "expected_section_page_format": None, "expected_field_switch": None,
+                                        "actual_page_instructions": instructions,
+                                    })
+                            continue
+                    else:
+                        configured = (page_rule.get("front_matter_format") if index < body_start
+                                      else page_rule.get("body_format"))
+                        expected_format = configured_format.get(str(configured), configured)
+                        if expected_format in {None, "none"} or index < first_numbered_front_section:
+                            continue
                     # Word may omit w:fmt after saving when the PAGE field
                     # switch/default continuation already determines the same
                     # format.  Only an explicit contradictory value is a
@@ -1145,11 +1211,6 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                     # The default story renders on ordinary pages and must carry a
                     # PAGE field.  First/even stories are additionally required only
                     # when their section/settings variants are active.
-                    required_variants = ["default"]
-                    if section.get("different_first_page"):
-                        required_variants.append("first")
-                    if section.get("different_odd_even"):
-                        required_variants.append("even")
                     for variant in required_variants:
                         part = section["footers"].get(variant)
                         evidence = story_evidence.get(part or "", {})
@@ -1172,7 +1233,9 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                 if per_section_failures:
                     issues.append(_issue(
                         "page_field_section_coverage_or_format_mismatch", "critical",
-                        "One or more numbered sections lack an active PAGE field or use a field switch inconsistent with the section page-number format.",
+                        ("Serialized PAGE fields, restarts or formats disagree with the explicit numbered/unnumbered section plan."
+                         if explicit_front else
+                         "One or more numbered sections lack an active PAGE field or use a field switch inconsistent with the section page-number format."),
                         per_section_failures,
                     ))
             if page_fields:

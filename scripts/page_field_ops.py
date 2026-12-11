@@ -6,6 +6,7 @@ submission audit code without depending on python-docx object identity.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import posixpath
@@ -299,10 +300,10 @@ def _style_toc_ids(styles: etree._Element | None) -> set[str]:
     return result
 
 
-def inspect_docx(docx_path: str | Path) -> dict[str, Any]:
-    """Return normalized section, inheritance, heading, and field evidence."""
+def inspect_docx(docx_path: str | Path, *, archive: zipfile.ZipFile | None = None) -> dict[str, Any]:
+    """Inspect sections/stories/anchors, optionally on the caller's open snapshot."""
     path = Path(docx_path)
-    with zipfile.ZipFile(path) as zf:
+    with (nullcontext(archive) if archive is not None else zipfile.ZipFile(path)) as zf:
         names = set(zf.namelist())
         if "word/document.xml" not in names:
             raise ValueError("DOCX is missing word/document.xml")

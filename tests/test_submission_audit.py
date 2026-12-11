@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1058,6 +1059,201 @@ class RenderedPaperSizeAuditTests(unittest.TestCase):
                     self.assertEqual(item["code"], "rendered_pdf_page_size_unobservable")
                     if damage != "no_layout":
                         self.assertIn(2, [r["page"] for r in item["evidence"]])
+
+
+# Independent fixture policy: no folio on the cover; Roman I starts at the
+# abstract; a second front section continues; Arabic 1 begins at body.
+_EXPLICIT_FOLIOS = {
+    "front_matter_format": "roman_upper", "front_matter_start": 1,
+    "front_matter_start_selector": {"strategy": "heading_text", "heading_text_pattern": "^Abstract$"},
+    "body_format": "decimal", "body_start": 1,
+    "body_start_selector": {"strategy": "heading_text", "heading_text_pattern": "^Chapter 1 Opening$"},
+    "alignment": "center",
+}
+
+
+def make_explicit_folio_fixture(root, *, toc_decoy=False, variants=False):
+    from docx.enum.style import WD_STYLE_TYPE
+    from section_executor import execute_section_plan
+    from section_model import audit_plan_against_docx, compile_section_plan
+
+    # All content and footer fields here are synthetic. The production
+    # executor, not the verifier under test, materializes the known-good plan.
+    spec = {"schema_version": "1.0", "source_document": "synthetic-folio-rules.docx",
+            "status": "rule_resolved", "roles": {}, "requirements": [],
+            "page": {"page_number": json.loads(json.dumps(_EXPLICIT_FOLIOS))}}
+    if variants:
+        spec["page"].update(different_first_page=True, different_odd_even=True)
+    document = Document()
+    document.add_paragraph("Synthetic title page")
+    document.add_section(WD_SECTION.NEW_PAGE)
+    document.add_paragraph("Abstract")
+    document.add_paragraph("Synthetic abstract.")
+    document.add_section(WD_SECTION.NEW_PAGE)
+    document.add_paragraph("Contents")
+    if toc_decoy:
+        styles = document.styles
+        if "TOC 1" not in styles:
+            styles.add_style("TOC 1", WD_STYLE_TYPE.PARAGRAPH)
+        cache = styles.add_style("Cached Listing Variant", WD_STYLE_TYPE.PARAGRAPH)
+        cache.base_style = styles["TOC 1"]
+        document.add_paragraph("Chapter 1 Opening", style=cache)
+    document.add_section(WD_SECTION.NEW_PAGE)
+    document.add_paragraph("Chapter 1 Opening", style="Heading 1")
+    document.add_paragraph("Synthetic body.")
+    source = root / "synthetic-before-folios.docx"
+    document.save(source)
+    plan = compile_section_plan(spec, source)
+    assert plan["valid"], plan["findings"]
+    assert [(row["zone"], row["format"], row["start"]) for row in plan["sections"]] == [
+        ("cover", "none", None), ("front", "roman_upper", 1),
+        ("front", "roman_upper", None), ("body", "decimal", 1),
+    ]
+    execute_section_plan(document, plan, alignment="center")
+    final = root / "synthetic-with-folios.docx"
+    document.save(final)
+    assert audit_plan_against_docx(plan, final) == []
+    return final, spec, plan
+
+
+def set_synthetic_footer(section, instruction, *, variant="default"):
+    footer = {"default": section.footer, "first": section.first_page_footer,
+              "even": section.even_page_footer}[variant]
+    footer.is_linked_to_previous = False
+    for paragraph in footer.paragraphs:
+        paragraph.clear()
+    paragraph = footer.paragraphs[0]
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if instruction:
+        add_field(paragraph, instruction)
+
+
+class ExplicitFrontMatterAuditTests(unittest.TestCase):
+    @staticmethod
+    def _coverage(result):
+        return [detail for issue in result["issues"]
+                if issue["code"] == "page_field_section_coverage_or_format_mismatch"
+                for detail in issue["evidence"]]
+
+    def _expect_structure_pass_without_release(self, result):
+        self.assertTrue(result["serialized_docx_valid"], result["issues"])
+        self.assertFalse(result["submission_ready"])
+        self.assertEqual(result["render_validation"]["status"], "not_run")
+        self.assertIn("dual_native_visual_release_not_passed",
+                      [issue["code"] for issue in result["submission_blockers"]])
+
+    def test_canonical_cover_roman_and_arabic_sections_pass_audit_not_release(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, spec, _ = make_explicit_folio_fixture(root)
+            spec_file, report_file = root / "synthetic-spec.json", root / "submission.json"
+            spec_file.write_text(json.dumps(spec), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "submission_audit.py"), str(path),
+                 "--format-spec", str(spec_file), "--out", str(report_file)],
+                cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self._expect_structure_pass_without_release(json.loads(report_file.read_text()))
+
+    def test_same_numeric_roman_restart_does_not_turn_unnumbered_cover_into_front(self):
+        from section_model import audit_plan_against_docx
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, plan = make_explicit_folio_fixture(Path(td))
+            document = Document(path)
+            # OOXML's positive decimal integer permits a leading zero. The
+            # independent SectionPlan normalizes it to numeric 1.
+            document.sections[1]._sectPr.find(qn("w:pgNumType")).set(qn("w:start"), "01")
+            document.save(path)
+            self.assertEqual(audit_plan_against_docx(plan, path), [])
+            self._expect_structure_pass_without_release(audit_docx(path, spec))
+
+    def test_missing_page_at_bound_abstract_cannot_be_hidden_by_later_roman_restart(self):
+        from section_model import audit_plan_against_docx
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, plan = make_explicit_folio_fixture(Path(td))
+            document = Document(path)
+            set_synthetic_footer(document.sections[2], r"PAGE \* ROMAN")
+            document.sections[2]._sectPr.find(qn("w:pgNumType")).set(qn("w:start"), "1")
+            set_synthetic_footer(document.sections[1], None)
+            document.save(path)
+            planned_findings = audit_plan_against_docx(plan, path)
+            self.assertIn("page_field_count_mismatch", [r["code"] for r in planned_findings])
+            result = audit_docx(path, spec)
+            self.assertFalse(result["serialized_docx_valid"])
+            self.assertIn((2, "default", []),
+                          [(r["section"], r["variant"], r["actual_page_instructions"]) for r in self._coverage(result)])
+
+    def test_switchless_page_on_actual_front_remains_a_genuine_failure_not_a_cover_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, _ = make_explicit_folio_fixture(Path(td))
+            document = Document(path)
+            set_synthetic_footer(document.sections[2], r"PAGE \* ROMAN")
+            set_synthetic_footer(document.sections[1], r"PAGE \* MERGEFORMAT")
+            document.save(path)
+            coverage = self._coverage(audit_docx(path, spec))
+            self.assertNotIn(1, [r["section"] for r in coverage])
+            self.assertIn((2, "default", [r"PAGE \* MERGEFORMAT"]),
+                          [(r["section"], r["variant"], r["actual_page_instructions"]) for r in coverage])
+
+    def test_explicit_cover_with_active_page_field_is_not_silently_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, _ = make_explicit_folio_fixture(Path(td))
+            document = Document(path)
+            set_synthetic_footer(document.sections[0], r"PAGE \* ARABIC")
+            document.save(path)
+            result = audit_docx(path, spec)
+            self.assertFalse(result["serialized_docx_valid"])
+            self.assertIn((1, "default", [r"PAGE \* ARABIC"]),
+                          [(r["section"], r["variant"], r["actual_page_instructions"]) for r in self._coverage(result)])
+
+    def test_unresolved_or_reversed_explicit_front_cannot_fall_back_to_observed_numbering(self):
+        for pattern, expected in (("^No such start$", "front_selector_no_match"),
+                                  ("^(Abstract|Contents)$", "front_selector_ambiguous"),
+                                  ("^Chapter 1 Opening$", "page_zone_order_invalid")):
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as td:
+                path, spec, _ = make_explicit_folio_fixture(Path(td))
+                spec["page"]["page_number"]["front_matter_start_selector"]["heading_text_pattern"] = pattern
+                result = audit_docx(path, spec)
+                self.assertFalse(result["serialized_docx_valid"])
+                issue = next(i for i in result["issues"] if i["code"] == "page_number_explicit_section_plan_invalid")
+                self.assertIn(expected, [r["code"] for r in issue["evidence"]["findings"]])
+
+    def test_inherited_toc_style_is_not_a_second_body_anchor_for_explicit_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, _ = make_explicit_folio_fixture(Path(td), toc_decoy=True)
+            self._expect_structure_pass_without_release(audit_docx(path, spec))
+
+    def test_missing_body_restart_remains_blocking_at_the_explicit_transition(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, _ = make_explicit_folio_fixture(Path(td))
+            document = Document(path)
+            document.sections[3]._sectPr.find(qn("w:pgNumType")).attrib.pop(qn("w:start"))
+            document.save(path)
+            result = audit_docx(path, spec)
+            self.assertFalse(result["serialized_docx_valid"])
+            self.assertIn((4, None, 1),
+                          [(r["section"], r.get("actual_start"), r.get("expected_start"))
+                           for r in self._coverage(result) if r.get("expected_start") is not None])
+
+    def test_active_first_footer_still_requires_page_and_isolated_switch(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, _ = make_explicit_folio_fixture(Path(td), variants=True)
+            document = Document(path)
+            set_synthetic_footer(document.sections[1], None, variant="first")
+            document.save(path)
+            self.assertIn((2, "first", []),
+                          [(r["section"], r["variant"], r["actual_page_instructions"])
+                           for r in self._coverage(audit_docx(path, spec))])
+
+    def test_standalone_audit_keeps_native_omitted_fmt_tolerance_when_switch_is_explicit(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, spec, _ = make_explicit_folio_fixture(Path(td))
+            document = Document(path)
+            document.sections[1]._sectPr.find(qn("w:pgNumType")).attrib.pop(qn("w:fmt"))
+            document.save(path)
+            self._expect_structure_pass_without_release(audit_docx(path, spec))
+
 
 
 if __name__ == "__main__":

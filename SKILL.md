@@ -147,6 +147,11 @@ assignment. Use the school's source requirement by role, not a global
 replacement. Keep a qualified or inherited property unverified if it cannot
 be resolved, and do not rewrite correct runs to work around a renderer.
 
+For a Chinese cover date whose required year digit is ideographic `〇`,
+bind the exact date through the [scoped cover-date rule](docs/scoped-template-profile.md)
+and set `chinese_year_zero` to `〇` with the required date font. This can
+correct a legacy `○` in that year without changing other zeroes or symbols.
+
 Report three separate observations: serialized DOCX properties, actual
 Word/WPS DOCX editor display (including exactly what was selected), and, only
 when required, the exact exported PDF's embedded font/appearance. The editor

@@ -392,9 +392,12 @@ def _cover_date_font(paragraph, rule):
     original = text(paragraph._p)
     zero = rule['chinese_year_zero']
     digits = '一二三四五六七八九'
+    # Only an explicitly selected ideographic zero permits one-way migration
+    # from the older geometric circle in a bound Chinese cover date.
+    year_zeros = '〇○' if zero == '〇' else zero
     if (paragraph.text != original
-            or not re.fullmatch(rf'[{digits}{zero}]{{4}}年(?:[{digits}]|十[一二]?)月', original.strip())):
-        raise Unhandled('cover date must be a Chinese year and month with the source zero character')
+            or not re.fullmatch(rf'[{digits}{year_zeros}]{{4}}年(?:[{digits}]|十[一二]?)月', original.strip())):
+        raise Unhandled('cover date must be a Chinese year and month with the approved zero spelling')
     nodes = [node for node in paragraph._p.iter(W+'r') if text(node)]
     if any(node.getparent() is not paragraph._p
            or any(child.tag not in {W+'rPr', W+'t'} for child in node) for node in nodes):
@@ -403,6 +406,10 @@ def _cover_date_font(paragraph, rule):
     font = rule['font']
     face = font['cjk']
     for node in nodes:
+        if zero == '〇':
+            for leaf in node.findall(W+'t'):
+                if leaf.text and '○' in leaf.text:
+                    leaf.text = leaf.text.replace('○', '〇')
         run = Run(node, paragraph)
         _font(run, font)
         rpr = node.get_or_add_rPr()
@@ -410,7 +417,7 @@ def _cover_date_font(paragraph, rule):
         # All visible characters in this bound date require the same family.
         # U+25CB can select hAnsi; explicit slots also override inherited themes.
         set_explicit_faces(fonts, cjk=face, latin=face)
-        if '○' in text(node):
+        if any(ch in text(node) for ch in ('○', '〇')):
             fonts.set(W+'hint', 'eastAsia')
         if 'size_pt' in font:
             complex_size = rpr.find(W+'szCs')
@@ -422,7 +429,10 @@ def _cover_date_font(paragraph, rule):
 
 def _format_rule(doc, paragraph, rule, *, boundary_records=None):
     boundary = rule.get('boundary_edit_policy') == 'navigation_only'
-    _guard(paragraph, disruptive=not boundary and ('display_prefix' in rule or 'terminal' in rule))
+    date_normalizes = (rule['role'] == 'cover_date' and rule.get('chinese_year_zero') == '〇'
+                       and '○' in text(paragraph._p))
+    _guard(paragraph, disruptive=date_normalizes or
+           (not boundary and ('display_prefix' in rule or 'terminal' in rule)))
     clone = copy.deepcopy(paragraph._p)
     staged = Paragraph(clone, paragraph._parent)
     font = rule.get('font', {}); props = rule.get('paragraph', {})

@@ -207,6 +207,47 @@ class ScopedProfileTests(unittest.TestCase):
         self.assertEqual(output.paragraphs[0].text, source.text)
         self.assertEqual(receipt['rules'][0]['status'], 'applied')
 
+    def test_bound_cover_date_normalizes_geometric_circle_to_ideographic_zero(self):
+        doc = Document()
+        doc.add_paragraph('封面起点')
+        date = doc.add_paragraph()
+        date.add_run('二')
+        zero = date.add_run('○')
+        zero.font.name = 'Times New Roman'
+        zero._r.rPr.rFonts.set(W+'hAnsiTheme', 'minorHAnsi')
+        date.add_run('二五年十二月')
+        doc.add_paragraph('封面终点')
+        untouched = [doc.add_paragraph(date.text), doc.add_paragraph('学号20250、O、○')]
+        config = rule(date.text, 'cover_date', chinese_year_zero='〇',
+                      font={'cjk': 'SimSun', 'size_pt': 14})
+        config['selector']['region'] = {
+            'after': digest('封面起点'), 'before': digest('封面终点'),
+        }
+        out, receipt = self.apply(doc, [config])
+        actual = out.paragraphs[1]
+        self.assertEqual([r.text for r in actual.runs], ['二', '〇', '二五年十二月'])
+        self.assertEqual(receipt['rules'][0]['status'], 'applied')
+        for r in actual.runs:
+            self.assertEqual([r._r.rPr.rFonts.get(W+k) for k in ('ascii', 'hAnsi', 'eastAsia', 'cs')],
+                             ['SimSun'] * 4)
+        self.assertEqual(actual.runs[1]._r.rPr.rFonts.get(W+'hint'), 'eastAsia')
+        self.assertIsNone(actual.runs[1]._r.rPr.rFonts.get(W+'hAnsiTheme'))
+        self.assertEqual([p._p.xml for p in out.paragraphs[3:]], [p._p.xml for p in untouched])
+        config['selector']['text_sha256'] = digest(actual.text)
+        rerun, receipt = self.apply(out, [config])
+        self.assertEqual(receipt['rules'][0]['status'], 'already_satisfied')
+        self.assertEqual(rerun.paragraphs[1]._p.xml, actual._p.xml)
+
+    def test_cover_date_normalization_refuses_latin_and_numeric_lookalikes(self):
+        for token in ('0', 'O', '０', 'Ｏ', '零'):
+            with self.subTest(token=token):
+                doc = Document()
+                p = doc.add_paragraph(f'二{token}二五年十二月')
+                out, receipt = self.apply(doc, [rule(p.text, 'cover_date', chinese_year_zero='〇',
+                                                     font={'cjk': 'SimSun'})])
+                self.assertEqual(receipt['rules'][0]['status'], 'unhandled_preserved')
+                self.assertEqual(out.paragraphs[0]._p.xml, p._p.xml)
+
     def test_cover_date_preserves_linked_text(self):
         doc = Document()
         paragraph = doc.add_paragraph()

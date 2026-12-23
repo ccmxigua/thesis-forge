@@ -22,12 +22,64 @@ def template_record(path: Path) -> dict:
     return {'path':str(path),'bytes':path.stat().st_size,'sha256':sha256_file(path)}
 
 
-def verify_template_binding(record: dict, manifest: dict) -> None:
+def verify_template_binding(record: dict, manifest: dict) -> dict:
+    """Verify the official template and both derived evidence receipts, not a baseline alias."""
+    inputs=manifest['inputs']
     if (not isinstance(record,dict) or set(record)!={'path','bytes','sha256'}
         or template_record(Path(record['path']))!=record
-        or manifest['inputs'].get('style_template')!=record
-        or manifest['inputs'].get('official_template_source')!='style_template'):
+        or inputs.get('style_template')!=record
+        or inputs.get('official_template_evidence')!=record
+        or inputs.get('official_template_source')!='style_template'
+        or inputs.get('baseline_authority')!='official_template_evidence'):
         raise ValueError('official style template bytes or provenance changed')
+    if record['sha256'] in {inputs['requirements']['sha256'],inputs['source']['sha256']}:
+        raise ValueError('written requirements, official template and thesis must be distinct source roles')
+    stage=manifest['requirements_extraction']
+    extraction_path=Path(stage['manifest']).resolve(strict=True)
+    extraction=strict_json_read(extraction_path)
+    stage_dir=extraction_path.parent
+    if extraction.get('run_id')!=manifest.get('run_id') or extraction.get('source_sha256')!=inputs['requirements']['sha256']:
+        raise ValueError('official template extraction stage identity changed')
+    work=stage_dir.parent.parent
+    if stage_dir not in (work/'review/requirements',work/'execution/requirements'):
+        raise ValueError('official template extraction stage location invalid')
+    receipts={}
+    for name in ('template_evidence','template_reconciliation'):
+        receipt=manifest[name]
+        path=Path(receipt['path']).resolve(strict=True)
+        if path!=stage_dir/(name.replace('_','-')+'.json') or receipt!=stage.get(name) or receipt!=extraction.get(name):
+            raise ValueError('official template receipt differs from extraction stage')
+        if not path.is_file() or sha256_file(path)!=receipt['sha256']:
+            raise ValueError('official template evidence/reconciliation bytes changed')
+        payload=strict_json_read(path)
+        if payload.get('status')!=receipt.get('status'):
+            raise ValueError('official template report status changed')
+        source=(payload.get('source') if name=='template_evidence'
+                else payload.get('sources',{}).get('official_template_source'))
+        if not isinstance(source,dict) or any(source.get(k)!=v for k,v in record.items()):
+            raise ValueError('official template report source identity changed')
+        if name=='template_evidence':
+            if payload.get('status')!='extracted':
+                raise ValueError('official template extraction not completed')
+            from template_reconciliation import template_review_reference
+            projection=template_review_reference(payload)
+            # The original review request is immutable in current-session
+            # packet_hashes; the execution stage must still cite that projection.
+            for request_path in {stage_dir/'llm-request.json',work/'review/requirements/llm-request.json'}:
+                request=strict_json_read(request_path)
+                if request.get('runtime_context',{}).get('official_template_reference')!=projection:
+                    raise ValueError('official template observations differ from frozen semantic request')
+        if name=='template_reconciliation':
+            written=payload.get('sources',{}).get('requirements_source')
+            if not isinstance(written,dict) or written.get('sha256')!=inputs['requirements']['sha256']:
+                raise ValueError('reconciliation does not bind the written requirements')
+            target=payload.get('sources',{}).get('structure_source')
+            if not isinstance(target,dict) or target.get('sha256')!=inputs['structure_source']['sha256']:
+                raise ValueError('reconciliation does not bind the target thesis structure')
+            if payload.get('status') not in {'pending_semantic_review','reconciled','conflict'}:
+                raise ValueError('two-source reconciliation missing')
+        receipts[name]=receipt
+    return receipts
 
 
 def overlay_record(path: Path) -> dict:
@@ -113,6 +165,8 @@ def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path
     if work.exists():raise ValueError('existing work directory must use resume; never overwrite it')
     budget=read_budget(campaign)
     template=template_record(style_template) if style_template is not None else None
+    if template and template['sha256'] in {sha256_file(requirements),sha256_file(input)}:
+        raise ValueError('written requirements, official template and thesis must be distinct source roles')
     overlay=overlay_record(tex_overlay) if tex_overlay is not None else None
     if overlay and input.suffix.lower()!='.tex':
         raise ValueError('TeX overlay requires TeX input')
@@ -159,8 +213,9 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
         for field,record_name in (('requirements','requirements'),('input','source')):
             record=source_records[record_name];path=Path(config[field])
             if str(path)!=record['path'] or not path.is_file() or sha256_file(path)!=record['sha256']:reasons.append(f'{field}_bytes_changed')
-        if 'style_template' in config:
-            try:verify_template_binding(config['style_template'],manifest)
+        official_receipts=None
+        if 'style_template' in config or source_records.get('official_template_source')=='style_template' or source_records.get('official_template_evidence') is not None:
+            try:official_receipts=verify_template_binding(config['style_template'],manifest)
             except (OSError,ValueError,KeyError,TypeError):reasons.append('official_template_changed_or_unbound')
         if 'tex_overlay' in config or source_records.get('tex_overlay') is not None:
             try:verify_overlay_binding(config['tex_overlay'],manifest)
@@ -183,6 +238,12 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
             if manifest.get('output_artifact',{}).get('sha256')!=candidate_sha:reasons.append('candidate_bytes_unbound_or_changed')
         status['binding']={'run_id':config['run_id'],'requirements_sha256':source_records['requirements']['sha256'],
                            'input_sha256':source_records['source']['sha256'],'code_sha256':config['code_sha256'],'candidate_sha256':candidate_sha}
+        if official_receipts:
+            status['binding'].update(official_template_sha256=config['style_template']['sha256'],
+                                     template_evidence_sha256=official_receipts['template_evidence']['sha256'],
+                                     template_reconciliation_sha256=official_receipts['template_reconciliation']['sha256'])
+            if candidate_sha and official_receipts['template_reconciliation']['status']=='pending_semantic_review':
+                reasons.append('official_template_reconciliation_pending')
         if reasons:return status
         if candidate_sha:
             from separated_delivery import inspect_paper
@@ -406,7 +467,7 @@ def generate_candidate(work_dir: Path,operation_id: str,*,semantic_response: Pat
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
-    run=sub.add_parser('run');run.add_argument('requirements',type=Path);run.add_argument('input',type=Path);run.add_argument('--work-dir',type=Path,required=True);run.add_argument('--campaign',type=Path,required=True);run.add_argument('--author-task-id');run.add_argument('--style-template',type=Path);run.add_argument('--source-evidence-contract',type=Path);run.add_argument('--tex-overlay',type=Path)
+    run=sub.add_parser('run');run.add_argument('requirements',type=Path);run.add_argument('input',type=Path);run.add_argument('--work-dir',type=Path,required=True);run.add_argument('--campaign',type=Path,required=True);run.add_argument('--author-task-id');school=run.add_mutually_exclusive_group(required=True);school.add_argument('--style-template',type=Path,help='actual supplied school Word template, alongside written requirements');school.add_argument('--requirements-only',action='store_true',help='declare no official Word template was supplied/available');run.add_argument('--source-evidence-contract',type=Path);run.add_argument('--tex-overlay',type=Path)
     for command in ('status','next','resume','prepare-semantic-review','generate'):
         child=sub.add_parser(command);child.add_argument('--work-dir',type=Path,required=True)
         if command=='generate':

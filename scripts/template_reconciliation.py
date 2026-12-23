@@ -642,6 +642,18 @@ def extract_template_evidence(path: Path) -> dict[str, Any]:
     }
 
 
+def template_review_reference(evidence: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic template projection shared by author and exact-byte gate."""
+    return {
+        "source_sha256": evidence["source"]["sha256"],
+        "status": "observed_not_normative",
+        "items": [{k:copy.deepcopy(item[k]) for k in
+                   ("id","category","semantic_role","property","value","source_location") if k in item}
+                  for item in evidence["items"]],
+        "policy": "written_explicit_and_template_direct_evidence_reconciled; sample_absence_not_prohibition",
+    }
+
+
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
     if isinstance(value, dict):
         result: dict[str, Any] = {}

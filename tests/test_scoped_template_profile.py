@@ -238,6 +238,79 @@ class ScopedProfileTests(unittest.TestCase):
         self.assertEqual(receipt['rules'][0]['status'], 'already_satisfied')
         self.assertEqual(rerun.paragraphs[1]._p.xml, actual._p.xml)
 
+    def test_bound_template_date_preserves_mixed_slots_and_restores_literal(self):
+        template=Document()
+        sample=template.add_paragraph()
+        r=sample.add_run('二○二'); r.font.size=Pt(14)
+        rp=r._r.get_or_add_rPr(); fonts=rp.get_or_add_rFonts()
+        slots={'ascii':'Times New Roman','hAnsi':'Times New Roman','eastAsia':'宋体','cs':'宋体'}
+        for k,v in slots.items(): fonts.set(W+k,v)
+        fonts.set(W+'hint','eastAsia')
+        size=OxmlElement('w:szCs'); size.set(W+'val','28'); rp.append(size)
+        sample.add_run('五年五月')
+        tp=self.root/'template.docx'; template.save(tp)
+        options={'sources':[{'path':tp.name,'sha256':digest(tp.read_bytes())}]}
+        bound={'source_sha256':digest(tp.read_bytes()),'text_sha256':digest(sample.text)}
+        doc=Document(); doc.add_paragraph('Cover start')
+        date=doc.add_paragraph()
+        date.add_run('二'); date.add_run('〇'); date.add_run('二五年十二月')
+        for r in date.runs:
+            f=r._r.get_or_add_rPr().get_or_add_rFonts()
+            f.set(W+'asciiTheme','minorAscii'); f.set(W+'hAnsiTheme','minorHAnsi')
+        doc.add_paragraph('Cover end')
+        control=doc.add_paragraph('二〇二五年十二月；0 O ○ 〇')
+        config=rule(date.text,'cover_date',chinese_year_zero='○',
+                    cover_date_template=bound,font={'cjk':'SimSun','size_pt':14})
+        config['selector']['region']={'after':digest('Cover start'),'before':digest('Cover end')}
+        out,receipt=self.apply(doc,[config],**options)
+        actual=out.paragraphs[1]
+        self.assertEqual([r.text for r in actual.runs],['二','○','二五年十二月'])
+        self.assertEqual(out.paragraphs[3]._p.xml,control._p.xml)
+        for r in actual.runs:
+            self.assertEqual({k:r._r.rPr.rFonts.get(W+k) for k in slots},slots)
+            self.assertEqual(r._r.rPr.rFonts.get(W+'hint'),'eastAsia')
+            self.assertEqual(r.font.size.pt,14)
+            self.assertEqual(r._r.rPr.find(W+'szCs').get(W+'val'),'28')
+            self.assertIsNone(r._r.rPr.rFonts.get(W+'asciiTheme'))
+        self.assertEqual(receipt['rules'][0]['status'],'applied')
+        self.assertEqual(receipt['rules'][0]['cover_date_template']['font_slots'],slots)
+        config['selector']['text_sha256']=digest(actual.text)
+        repeated,result=self.apply(out,[config],**options)
+        self.assertEqual(result['rules'][0]['status'],'already_satisfied')
+        self.assertEqual(repeated.paragraphs[1]._p.xml,actual._p.xml)
+        # Targeting a template with the opposite character fails closed.
+        mismatched=copy.deepcopy(config); mismatched['chinese_year_zero']='〇'
+        o,rec=self.apply(out,[mismatched],**options)
+        self.assertEqual(rec['rules'][0]['status'],'unhandled_preserved')
+        self.assertEqual(o.paragraphs[1]._p.xml,actual._p.xml)
+        # Missing evidence must not fall back to the old four-identical-slot policy.
+        o,rec=self.apply(out,[config])
+        self.assertEqual(rec['rules'][0]['status'],'unhandled_preserved')
+        self.assertEqual(o.paragraphs[1]._p.xml,actual._p.xml)
+
+    def test_cover_date_template_rejects_hidden_or_linked_evidence(self):
+        for variant in ('hidden','linked','field'):
+            with self.subTest(variant=variant):
+                template=Document(); p=template.add_paragraph()
+                r=p.add_run('二○二'); r.font.size=Pt(14)
+                rp=r._r.get_or_add_rPr(); f=rp.get_or_add_rFonts()
+                for k,v in {'ascii':'Times New Roman','hAnsi':'Times New Roman','eastAsia':'宋体','cs':'宋体','hint':'eastAsia'}.items():
+                    f.set(W+k,v)
+                size=OxmlElement('w:szCs'); size.set(W+'val','28'); rp.append(size)
+                if variant=='hidden': r.font.hidden=True
+                if variant=='linked':
+                    link=OxmlElement('w:hyperlink'); link.set(W+'anchor','x'); p._p.append(link); link.append(r._r)
+                if variant=='field': field(p,' REF x ','五')
+                else: p.add_run('五')
+                p.add_run('年五月')
+                tp=self.root/('template-'+variant+'.docx'); template.save(tp)
+                bound={'source_sha256':digest(tp.read_bytes()),'text_sha256':digest(scoped.text(p._p))}
+                d=Document(); date=d.add_paragraph('二〇二五年十二月')
+                cfg=rule(date.text,'cover_date',chinese_year_zero='○',cover_date_template=bound,font={'cjk':'宋体','size_pt':14})
+                out,result=self.apply(d,[cfg],sources=[{'path':tp.name,'sha256':digest(tp.read_bytes())}])
+                self.assertEqual(result['rules'][0]['status'],'unhandled_preserved')
+                self.assertEqual(out.paragraphs[0]._p.xml,date._p.xml)
+
     def test_cover_date_normalization_refuses_latin_and_numeric_lookalikes(self):
         for token in ('0', 'O', '０', 'Ｏ', '零'):
             with self.subTest(token=token):

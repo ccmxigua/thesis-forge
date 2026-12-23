@@ -25,7 +25,8 @@ from docx.text.run import Run
 from lxml import etree
 
 from artifact_io import commit_files, paths_alias, sibling_temp
-from font_declarations import set_explicit_faces, word_run_display_issue, script_selection_unresolved
+from font_declarations import (set_explicit_faces, word_run_display_issue, script_selection_unresolved,
+                               font_comparison_key, THEME_ATTRIBUTE)
 from format_spec_validation import validate_instance
 from semantic_contract import strict_json_loads, strict_json_read
 from toc_heading_fonts import _check_style_dependencies
@@ -111,7 +112,7 @@ def validate_profile(profile):
                     or any(key in rule for key in ('header', 'table', 'keyword', 'terminal',
                                                    'spacer', 'display_prefix', 'boundary_edit_policy'))):
                 raise ValueError('cover date requires a source zero character and a Chinese date font')
-        elif 'chinese_year_zero' in rule:
+        elif 'chinese_year_zero' in rule or 'cover_date_template' in rule:
             raise ValueError('Chinese year zero requires an explicit cover date role')
         if 'boundary_edit_policy' in rule and (
                 sum(k in rule for k in ('display_prefix','terminal')) != 1 or any(
@@ -388,13 +389,76 @@ def _copy_contents(target, source):
         target.append(copy.deepcopy(c))
 
 
-def _cover_date_font(paragraph, rule):
+def _verified_cover_date_template(rule, evidence_sources):
+    """Read only a uniquely hash-bound source; never reinterpret a visual zero."""
+    binding = rule.get('cover_date_template')
+    if not binding:
+        return None
+    paths = evidence_sources.get(binding['source_sha256'], [])
+    if len(paths) != 1:
+        raise Unhandled('cover date template source is absent or ambiguous')
+    payload = paths[0].read_bytes()
+    if sha(payload) != binding['source_sha256']:
+        raise Unhandled('cover date template source changed')
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            names = [i.filename.casefold() for i in archive.infolist()]
+            if len(set(names)) != len(names):
+                raise Unhandled('cover date template OPC member names ambiguous')
+        source = Document(io.BytesIO(payload))
+    except Unhandled:
+        raise
+    except Exception as exc:
+        raise Unhandled('cover date template is not a readable DOCX') from exc
+    p = _select(source, {'text_sha256':binding['text_sha256']})
+    # Source is read-only; existing comments/ranges are allowed, but only
+    # an ordinary visible date can authorize a codepoint or font mapping.
+    _guard(p)
+    if p.text != text(p._p) or any(
+            n.getparent() is not p._p or any(c.tag not in {W+'rPr', W+'t'} for c in n)
+            for n in p._p.iter(W+'r') if text(n)):
+        raise Unhandled('template cover date is not directly owned plain visible text')
+    date = text(p._p).strip()
+    zero = rule['chinese_year_zero']
+    digits = '一二三四五六七八九'
+    if not re.fullmatch(rf'[{digits}{zero}]{{4}}年(?:[{digits}]|十[一二]?)月', date) or zero not in date[:4]:
+        raise Unhandled('template date does not establish the requested zero spelling')
+    zero_runs = [n for n in p._p.iter(W+'r') if zero in text(n)]
+    if len(zero_runs) != 1 or zero_runs[0].getparent() is not p._p:
+        raise Unhandled('template zero run is absent, nested or ambiguous')
+    node = zero_runs[0]
+    if any(c.tag not in {W+'rPr', W+'t'} for c in node):
+        raise Unhandled('template zero run is not ordinary text')
+    rpr = node.find(W+'rPr')
+    fonts = rpr.find(W+'rFonts') if rpr is not None else None
+    if fonts is None or any(not fonts.get(W+k) or W+v in fonts.attrib for k,v in THEME_ATTRIBUTE.items()):
+        raise Unhandled('template zero-run font slots are not fully explicit')
+    slots = {k:fonts.get(W+k) for k in THEME_ATTRIBUTE}
+    hint = fonts.get(W+'hint')
+    size = rpr.find(W+'sz')
+    cs_size = rpr.find(W+'szCs')
+    if hint not in {'eastAsia','default','cs'} or size is None or cs_size is None:
+        raise Unhandled('template zero run has unresolved script hint or size')
+    if size.get(W+'val') != cs_size.get(W+'val'):
+        raise Unhandled('template zero run has mixed font sizes')
+    try:
+        size_pt = int(size.get(W+'val')) / 2
+    except (TypeError,ValueError) as exc:
+        raise Unhandled('invalid template date size') from exc
+    if size_pt <= 0 or font_comparison_key(slots['eastAsia']) != font_comparison_key(rule['font']['cjk']):
+        raise Unhandled('requested font conflicts with template zero-run East Asian slot')
+    if 'size_pt' in rule['font'] and float(rule['font']['size_pt']) != size_pt:
+        raise Unhandled('requested font size conflicts with template zero-run size')
+    return {'slots': slots, 'hint': hint, 'size_pt':size_pt, 'paragraph_sha':_digest(p._p)}
+
+
+def _cover_date_font(paragraph, rule, template=None):
     original = text(paragraph._p)
     zero = rule['chinese_year_zero']
     digits = '一二三四五六七八九'
     # Only an explicitly selected ideographic zero permits one-way migration
     # from the older geometric circle in a bound Chinese cover date.
-    year_zeros = '〇○' if zero == '〇' else zero
+    year_zeros = '〇○' if zero == '〇' or template else zero
     if (paragraph.text != original
             or not re.fullmatch(rf'[{digits}{year_zeros}]{{4}}年(?:[{digits}]|十[一二]?)月', original.strip())):
         raise Unhandled('cover date must be a Chinese year and month with the approved zero spelling')
@@ -405,20 +469,32 @@ def _cover_date_font(paragraph, rule):
 
     font = rule['font']
     face = font['cjk']
+    if template:
+        # Byte-bound template copy with exact formatting needs no font rewrite.
+        if _digest(paragraph._p) == template['paragraph_sha'] and not any(k in font for k in ('bold','italic')):
+            return
+        font = dict(font, size_pt=template['size_pt'])
     for node in nodes:
-        if zero == '〇':
+        if zero == '〇' or template:
+            other = '○' if zero == '〇' else '〇'
             for leaf in node.findall(W+'t'):
-                if leaf.text and '○' in leaf.text:
-                    leaf.text = leaf.text.replace('○', '〇')
+                if leaf.text and other in leaf.text:
+                    leaf.text = leaf.text.replace(other, zero)
         run = Run(node, paragraph)
         _font(run, font)
         rpr = node.get_or_add_rPr()
         fonts = rpr.get_or_add_rFonts()
         # All visible characters in this bound date require the same family.
         # U+25CB can select hAnsi; explicit slots also override inherited themes.
-        set_explicit_faces(fonts, cjk=face, latin=face)
-        if any(ch in text(node) for ch in ('○', '〇')):
-            fonts.set(W+'hint', 'eastAsia')
+        if template:
+            for slot, actual_face in template['slots'].items():
+                fonts.set(W+slot, actual_face)
+                fonts.attrib.pop(W+THEME_ATTRIBUTE[slot], None)
+            fonts.set(W+'hint', template['hint'])
+        else:
+            set_explicit_faces(fonts, cjk=face, latin=face)
+            if any(ch in text(node) for ch in ('○', '〇')):
+                fonts.set(W+'hint', 'eastAsia')
         if 'size_pt' in font:
             complex_size = rpr.find(W+'szCs')
             if complex_size is None:
@@ -427,10 +503,11 @@ def _cover_date_font(paragraph, rule):
             complex_size.set(W+'val', rpr.sz.get(W+'val'))
 
 
-def _format_rule(doc, paragraph, rule, *, boundary_records=None):
+def _format_rule(doc, paragraph, rule, *, boundary_records=None, cover_template=None):
     boundary = rule.get('boundary_edit_policy') == 'navigation_only'
-    date_normalizes = (rule['role'] == 'cover_date' and rule.get('chinese_year_zero') == '〇'
-                       and '○' in text(paragraph._p))
+    date_normalizes = (rule['role'] == 'cover_date' and
+                       ((rule.get('chinese_year_zero') == '〇' and '○' in text(paragraph._p))
+                        or (cover_template and rule.get('chinese_year_zero') == '○' and '〇' in text(paragraph._p))))
     _guard(paragraph, disruptive=date_normalizes or
            (not boundary and ('display_prefix' in rule or 'terminal' in rule)))
     clone = copy.deepcopy(paragraph._p)
@@ -439,7 +516,7 @@ def _format_rule(doc, paragraph, rule, *, boundary_records=None):
     if any(n.tag == W+'numPr' for n in clone.iter()) and rule['role'] == 'appendix_body':
         raise Unhandled('numbered appendix list is not ordinary prose')
     if rule['role'] == 'cover_date':
-        _cover_date_font(staged, rule)
+        _cover_date_font(staged, rule, cover_template)
     else:
         for node in clone.iter(W+'r'):
             if text(node):
@@ -760,12 +837,14 @@ def apply_profile(source, profile_path, output, report_path):
             raise ValueError('duplicate/ambiguous OPC member names')
     profile = strict_json_loads(profile_bytes.decode()); validate_profile(profile)
     protected = [source, profile_path]
+    evidence_sources = {}
     # Register ALL sources before any skip or mutation, even unused sources.
     for item in profile.get('sources', []):
         p = (profile_path.parent/item['path']).resolve()
         protected.append(p)
         if sha(p.read_bytes()) != item['sha256']:
             raise ValueError('profile evidence source hash mismatch')
+        evidence_sources.setdefault(item['sha256'], []).append(p)
     if any(paths_alias([dest, p]) for dest in (output, report_path) for p in protected) or paths_alias([output, report_path]):
         raise ValueError('output/report aliases a protected input or each other')
     if any(p.exists() and not p.is_file() for p in (output, report_path)):
@@ -802,7 +881,10 @@ def apply_profile(source, profile_path, output, report_path):
                 'source_evidence':rule['evidence']}
         try:
             _guard(p)
+            cover_template = _verified_cover_date_template(rule, evidence_sources)
             baseline = None
+            if cover_template:
+                item['cover_date_template'] = dict(rule['cover_date_template'], font_slots=cover_template['slots'], hint=cover_template['hint'], size_pt=cover_template['size_pt'])
             if rule['role'].startswith('heading_') or rule['role'] in ('bibliography_heading', 'abstract_title_zh', 'abstract_title_en'):
                 plan.owners[p._p] = rule['role']; plan.paragraphs[p._p] = p
             if 'header' in rule:
@@ -816,7 +898,7 @@ def apply_profile(source, profile_path, output, report_path):
             else:
                 target = p._p
                 pending_text = []
-                clone = _format_rule(doc, p, rule, boundary_records=pending_text); part = doc.part
+                clone = _format_rule(doc, p, rule, boundary_records=pending_text, cover_template=cover_template); part = doc.part
                 operations = [(target, clone, part)]
                 if pending_text:
                     no_text = {k:v for k,v in rule.items() if k not in {'display_prefix','terminal','boundary_edit_policy'}}

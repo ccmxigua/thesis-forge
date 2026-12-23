@@ -49,18 +49,26 @@ including existing hardlinks and symlinks. Duplicate OPC names are rejected.
   competing themes, CJK only `eastAsia`/its theme; the CS slot is not replaced.
   Forced/uncertain script, hidden, revised or compatibility branches are retained.
 * `cover_date` binds a standalone Chinese year and month to an exact source
-  paragraph. Set the required output zero as `chinese_year_zero` and the
-  date font as `font.cjk`, with `font.size_pt` when specified. Use ideographic
-  `〇` (U+3007) when that is the required Chinese year form; this also permits
-  replacing a legacy geometric circle `○` (U+25CB) **only in the bound year**.
-  When the template explicitly requires the literal circle, declare `○`;
-  this preserves that spelling and does not convert `〇` to `○`.
-  All visible date runs use the same family in the four explicit font slots,
-  and runs with either zero get an East Asian font hint. ASCII/fullwidth
-  digits or Latin O, linked/field text, and protected range edits are not
-  normalized. Other dates, identifiers and mathematical zeroes are untouched.
-  Review the actual glyph and date layout in each editor's native export.
-  [Microsoft Word font-slot rules](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/aef3c9a6-5d6c-434b-90b7-85e761fd8e62)
+  paragraph. When a reviewed original template DOCX is available, bind its
+  byte SHA in `sources` and add `cover_date_template` with that
+  `source_sha256` and the exact template date paragraph `text_sha256`.
+  Read the zero character from the actual template, not a generic Unicode
+  preference; declare it as `chinese_year_zero`. The template's ordinary,
+  uniquely identifiable zero run must explicitly establish all four font slots,
+  hint and size. The writer preserves that mixed script-slot mapping, accepts
+  the declared CJK face/size only when consistent, and can repair either
+  direction (○ U+25CB or 〇 U+3007) in the bound date alone.
+  A missing, ambiguous or contradictory template source retains the scope
+  unchanged. Do not silently fall back.
+  Legacy explicitly requested single-family mode (without a template binding)
+  remains compatible: `〇` can replace a legacy ○ within the bound year;
+  declaring ○ does not convert 〇 to ○; all four visible date slots use
+  the requested CJK face. Use this only where the source explicitly requires
+  a single face rather than the template's mixed script mapping.
+  ASCII/fullwidth digits or Latin O, linked/field text and protected range
+  edits are not normalized; other dates, identifiers and mathematical zeros
+  remain untouched. Review actual glyph dimensions and date layout against
+  the same template in each editor's native output before acceptance.
 * Explicit subtitle roles can use a decorative `display_prefix`. No title,
   translation or scientific content is generated. Repeated prefixes are flagged.
 * `keyword` formats a literal leading label separately from its value, splitting

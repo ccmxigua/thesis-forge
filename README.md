@@ -12,16 +12,19 @@
 
 ## 普通 agent 对话使用（默认入口）
 
-让能读写文件、执行 Python 的 agent 加载本仓库 [SKILL.md](SKILL.md)，提供学校要求文件和论文源文件即可。下列步骤由 agent 执行，用户不必配置模型参数：
+让能读写文件、执行 Python 的 agent 加载本仓库 [SKILL.md](SKILL.md)，同时提供学校文字要求和真实 Word 模板（若两者存在），以及论文源文件。下列步骤由 agent 执行，用户不必配置模型参数：
 
 ```bash
 python3 scripts/validation_budget.py init --campaign /absolute/campaign
 python3 scripts/current_session.py run /absolute/requirements.docx /absolute/thesis.docx \
+  --style-template /absolute/official-template.docx \
   --work-dir /absolute/new-run --campaign /absolute/campaign --author-task-id ACTUAL_TASK_ID
 # 当前会话按全部包完成响应并使用原 merge_host_agent_review.py 合并后：
 python3 scripts/current_session.py resume --work-dir /absolute/new-run
 python3 scripts/current_session.py generate --work-dir /absolute/new-run --operation-id STABLE_OPERATION_ID
 ```
+
+两个学校来源必须共同回读、抽取、协调、绑定至独立审查。如果确实只有文字要求而无真实模板，使用 `--requirements-only` 替代 `--style-template` 并明示缺项；不得忽略已提供的模板。明确冲突不静默覆盖；模板未出现的内容不视为禁止。
 
 同一 campaign 跨候选复用，最多2个候选、每候选2次完整渲染和1次WPS保存关闭重开。普通 resume 只读，不重发不确定操作。独立内部审阅与WPS检查的证据导入见 SKILL.md；其限定状态不等于正式Word发布。旧 thesis_format.py 接口保留兼容，但不是绕过当前预算的入口。
 

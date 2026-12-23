@@ -117,6 +117,7 @@ from source_literal_binding import (
 )
 from template_reconciliation import (
     extract_template_evidence,
+    template_review_reference,
     not_supplied_report,
     reconcile_template,
     reconciliation_markdown,
@@ -2879,6 +2880,7 @@ def build_llm_request(questions: list[dict[str, Any]], clauses: list[dict[str, A
                 "Abstract constraints contract: map a non-binding third-person recommendation to abstract_zh.third_person_guidance, and a qualified count with an exception to abstract_zh.length_guidance; do not harden either into require_third_person/min_chars/max_chars. Use prohibit_commentary for prose that must not add commentary, not prohibit_comments (which means Word comment annotations). Map stated abstract sections, prohibited objects, and registered quality guidance to their declared abstract_zh properties. If the language target or metric is ambiguous, leave that clause unresolved; deterministic code will not guess it.",
                 "For runtime placement, use only the verified runtime_context.runtime_inventory.anchor_inventory.selected binding. Do not infer an insertion anchor from a role name, nearby heading, school name, or chunk-local context. A blocked, zero-match, or multiple-match anchor must remain non-executable.",
                 "The rule_spec is advisory evidence, not authoritative; report disagreements in conflicts.",
+                "When runtime_context.official_template_reference is supplied, read its actual template observations together with written requirements. Treat template facts as corroboration, not invented written clauses; report ambiguity or conflict without silently choosing values, and never copy sample placeholders as author metadata. The host reconciles directly bound scalar template observations where written rules are silent; sample absence is not prohibition.",
                 "For page numbering, identify the body start with first_heading_1, heading_text, or section_index.",
                 "LLM output is declarative only and must never contain OOXML edits or executable code.",
                 "Use applicability for explicit conditions/exceptions; never hide a condition in free text when it changes whether the requirement applies.",
@@ -5595,6 +5597,10 @@ def _analyse(args: argparse.Namespace) -> int:
     supplied_response = None
     expected_provenance = None
     runtime_context: dict[str, Any] = {}
+    if official_template_evidence is not None:
+        # Context is observational, not a replacement source for written clauses.
+        # Exact items and source digest are frozen into every review packet.
+        runtime_context['official_template_reference'] = template_review_reference(official_template_evidence)
     if runtime_anchor_inventory is not None:
         selected = runtime_anchor_inventory["selected"]
         runtime_context["runtime_inventory"] = {

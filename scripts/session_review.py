@@ -57,16 +57,43 @@ def render_inventory_sha256(work_dir: Path, render: dict) -> str:
     return sha256_json(canonical)
 
 
+def _dual_source_artifacts(binding: dict) -> dict:
+    if 'official_template_sha256' not in binding:
+        return {}
+    return {'sources/official-word-template.docx':binding['official_template_sha256'],
+            'sources/template-evidence.json':binding['template_evidence_sha256'],
+            'sources/template-reconciliation.json':binding['template_reconciliation_sha256']}
+
+
 def issue_review(work_dir: Path,role: str,*,renew: bool=False) -> dict:
     if role not in ROLES:raise ValueError('unknown review role')
     work=Path(work_dir).resolve();binding,ctx=_current(work)
     root=work/'session-reviews';index_path=root/'active.json'
     index=strict_json_read(index_path) if index_path.is_file() else {}
     if role in index and not renew:
-        prior=strict_json_read(_safe(root,index[role])/'task.json')
-        if prior['binding']==binding:return prior
+        prior_directory=_safe(root,index[role])
+        prior=strict_json_read(prior_directory/'task.json')
+        if prior['binding']==binding and not (role=='source_format' and 'official_template_sha256' in binding):return prior
+        if prior['binding']==binding:
+            # A previously issued task only remains current if its exact
+            # required snapshots survive; otherwise issue a new task.
+            required=_dual_source_artifacts(binding) if role=='source_format' else {}
+            observed={a['path']:a['sha256'] for a in prior['artifacts']}
+            if (prior['artifact_manifest_sha256']==sha256_json(prior['artifacts'])
+                and all(observed.get(k)==v for k,v in required.items())
+                and all(_safe(prior_directory,a['path']).is_file() and
+                        sha256_file(_safe(prior_directory,a['path']))==a['sha256'] for a in prior['artifacts'])):
+                return prior
     sources=[('sources/requirements'+Path(ctx['config']['requirements']).suffix,Path(ctx['config']['requirements'])),('sources/input'+Path(ctx['config']['input']).suffix,Path(ctx['config']['input'])),('candidate/review.docx',Path(ctx['manifest']['output']))]
     extras=[]
+    if role=='source_format' and 'style_template' in ctx['config']:
+        from current_session import verify_template_binding
+        record=ctx['config']['style_template']
+        receipts=verify_template_binding(record,ctx['manifest'])
+        sources.append(('sources/official-word-template.docx',Path(record['path'])))
+        for key,filename in (('template_evidence','template-evidence.json'),
+                             ('template_reconciliation','template-reconciliation.json')):
+            sources.append(('sources/'+filename, Path(receipts[key]['path'])))
     if role=='source_format':
         from source_review_inventory import require_contract_for_external_tex_assets
         require_contract_for_external_tex_assets(ctx)
@@ -134,6 +161,11 @@ def _validated(work: Path,task_id: str,observation: dict):
     for key in ('task_id','role','binding','artifact_manifest_sha256'):
         if observation[key]!=task[key]:raise ValueError('review binding changed: '+key)
     if task['binding']!=binding:raise ValueError('candidate binding changed')
+    if task['role']=='source_format' and 'style_template' in ctx['config']:
+        required=_dual_source_artifacts(binding)
+        observed={a['path']:a['sha256'] for a in task['artifacts']}
+        if any(observed.get(k)!=v for k,v in required.items()):
+            raise ValueError('dual-source review artifact inventory incomplete or stale')
     if task['artifact_manifest_sha256']!=sha256_json(task['artifacts']):raise ValueError('artifact manifest changed')
     for artifact in task['artifacts']:
         if sha256_file(_safe(directory,artifact['path']))!=artifact['sha256']:raise ValueError('artifact bytes changed')

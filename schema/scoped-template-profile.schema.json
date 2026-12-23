@@ -155,6 +155,16 @@
             "description": "Zero character in the reviewed cover-date source, preserved in the output.",
             "enum": ["○", "〇"]
           },
+          "cover_date_template": {
+            "description": "Exact reviewed template DOCX and date paragraph; its actual zero run supplies the script-specific font slots.",
+            "type": "object",
+            "required": ["source_sha256", "text_sha256"],
+            "properties": {
+              "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "text_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            },
+            "additionalProperties": false
+          },
           "paragraph": {
             "$ref": "https://example.local/thesis-latex2docx/format-spec.schema.json#/$defs/paragraphSpec"
           },

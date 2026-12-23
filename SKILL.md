@@ -57,10 +57,25 @@ report the missing capability rather than claim universal execution.
    `python scripts/validation_budget.py init --campaign /absolute/campaign`.
    Keep its original limits, receipts and charged attempts across candidates
    and resumes; do not reinitialize or replay an uncertain operation.
-2. Run `python scripts/current_session.py run /absolute/requirements.docx
-   /absolute/thesis.docx --work-dir /absolute/new-run --campaign
-   /absolute/campaign --author-task-id <actual-current-task-id>`. This invokes
-   the existing provider-free preparation workflow, not another model CLI.
+2. Inventory every supplied school formatting source before preparation.
+   Distinguish the written requirements, the actual official Word template,
+   and the author's thesis or LaTeX source. Whenever both school sources are
+   available, **read and bind both by default**, including attachments supplied
+   previously for this task. Check school, degree/program, version and
+   applicability from the actual documents; filenames are hints, not proof.
+   Resolve real contradictions at the affected scope, not by dropping a source.
+   Never substitute the thesis, neutral reference, or prior profile for the
+   official template. Run `python scripts/current_session.py run
+   /absolute/requirements.docx /absolute/thesis.docx
+   --style-template /absolute/official-template.docx --work-dir /absolute/new-run
+   --campaign /absolute/campaign --author-task-id <actual-current-task-id>`.
+   Only when the actual template is unavailable, replace the style-template
+   argument with `--requirements-only` and record the missing source.
+   The default CLI requires that source-mode declaration. Use the existing
+   provider-free preparation workflow, not another model CLI. Written explicit
+   rules supply normative scope; direct template facts corroborate and may fill
+   silent scalar details. A missing sample is not a prohibition and a direct
+   conflict remains unresolved with both sources bound.
    Before remote work proceeds, [protect the prepared run and its exact repair
    package on a separately retained private store](docs/durable-checkpoint.md).
    The normal generation command refuses an unprotected case. Do not treat a
@@ -71,7 +86,12 @@ report the missing capability rather than claim universal execution.
    every pending charge and outcome; no receipt, no continuation. Neither route
    replaces a missing case or resets the budget.
 3. Read **all** packets named by `review/requirements/host-agent-review-manifest.json`
-   and `llm-request-chunks.json`. Write each declarative response to the exact
+   and `llm-request-chunks.json`. With a template supplied, also read the
+   original template and `template-evidence.json` and `template-reconciliation.json`.
+   Every semantic review chunk includes observational template context;
+   never turn template placeholders into author metadata or invented written
+   clauses. Preparation reconciliation is pending; check the final reconciliation
+   after generation. Write each declarative response to the exact
    `batch.response_filename`. Checkpoint accepted response batches before handing off. Use the current conversation's model; do not
    invent model identity. Run the existing `merge_host_agent_review.py` against
    that review directory. Missing/stale chunks block continuation.
@@ -88,7 +108,10 @@ report the missing capability rather than claim universal execution.
    candidate. This is a review draft, not independent or native approval.
 5. Issue `session_review.py issue --work-dir <run> --role source_format`.
    Give the immutable task snapshots to a fresh internal read-only reviewer,
-   retaining the real host task identity. Do not have the author review itself.
+   retaining the real host task identity. With both school sources supplied,
+   independently read the original written requirements, official template,
+   template-evidence, reconciliation and actual candidate; incomplete artifact
+   reads or byte drift cannot count as PASS. Do not have the author review itself.
    Import the exact response with `session_review.py import`. A reviewer JSON
    alone is `pending_host_verification`, never an independent pass.
 6. The current host may call `record_host_observation` **only** using an actual
@@ -147,10 +170,14 @@ assignment. Use the school's source requirement by role, not a global
 replacement. Keep a qualified or inherited property unverified if it cannot
 be resolved, and do not rewrite correct runs to work around a renderer.
 
-For a Chinese cover date whose required year digit is ideographic `〇`,
-bind the exact date through the [scoped cover-date rule](docs/scoped-template-profile.md)
-and set `chinese_year_zero` to `〇` with the required date font. This can
-correct a legacy `○` in that year without changing other zeroes or symbols.
+For a Chinese cover date, use the actual reviewed school template when
+available: bind its DOCX SHA and date paragraph text SHA in the
+[scoped cover-date rule](docs/scoped-template-profile.md). Preserve the
+template's specific zero spelling (○ U+25CB or 〇 U+3007), four script font
+slots, hint and size; do not infer one character from the phrase “Chinese
+uppercase” or flatten a mixed-font template. A contrary source is retained,
+not silently normalized. Verify the circle glyph in the native editor
+against the same template; do not claim that XML alone proves visual fidelity.
 
 Report three separate observations: serialized DOCX properties, actual
 Word/WPS DOCX editor display (including exactly what was selected), and, only

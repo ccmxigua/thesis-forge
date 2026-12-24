@@ -110,6 +110,7 @@ def pipeline_command(args: argparse.Namespace, *, prepare_host_review: bool = Fa
     if semantic_review_reasoning_effort is not None:
         command += ["--semantic-review-reasoning-effort", semantic_review_reasoning_effort]
     for option, value in (("--style-template", args.style_template),
+                          ("--external-standard-evidence", getattr(args, "external_standard_evidence", None)),
                           ("--tex-overlay", getattr(args, "tex_overlay", None)),
                           ("--thesis-profile", args.thesis_profile),
                           ("--template-profile", args.template_profile),
@@ -145,6 +146,7 @@ def main(argv: list[str], *, stage_executor=None) -> int:
     p.add_argument("--work-dir", type=Path,
                    help="run directory; preparation defaults to a new build/thesis-forge-<uuid> under the caller's directory; continuation requires the same directory")
     p.add_argument("--style-template", type=Path)
+    p.add_argument("--external-standard-evidence", type=Path)
     p.add_argument("--tex-overlay", type=Path, help="explicit TeX conversion configuration; not official evidence")
     p.add_argument("--thesis-profile", type=Path)
     p.add_argument("--template-profile", type=Path,
@@ -241,11 +243,16 @@ def main(argv: list[str], *, stage_executor=None) -> int:
     # run_stage executes from ROOT. Resolve user paths in their invocation
     # directory first, so a loaded skill also works outside its checkout.
     for field in ("requirements", "input", "output", "work_dir", "llm_response",
-                  "current_session_semantic_review_response", "style_template", "thesis_profile", "template_profile", "render_report",
+                  "current_session_semantic_review_response", "style_template", "external_standard_evidence", "thesis_profile", "template_profile", "render_report",
                   "offline_parent_merge_receipt", "profile_confirmation_migration", "tex_overlay"):
         value = getattr(args, field)
         if value is not None:
             setattr(args, field, value.resolve())
+    from requirements_engine import verified_external_standard_evidence
+    try:
+        external_record = verified_external_standard_evidence(args.external_standard_evidence)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
     if (args.current_session_semantic_review_response
             and not args.current_session_semantic_review_response.is_file()):
         p.error("current-session semantic review response file does not exist")
@@ -457,6 +464,8 @@ def main(argv: list[str], *, stage_executor=None) -> int:
         try:
             extraction = strict_json_read(extraction_manifest)
             current_run_id = extraction["run_id"]
+            if external_record != extraction.get("sources", {}).get("external_current_standard"):
+                raise ValueError("external standard evidence differs from fresh review binding")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             p.error(f"cannot read fresh semantic-review run_id: {exc}")
         if args.run_id and str(current_run_id) != args.run_id:

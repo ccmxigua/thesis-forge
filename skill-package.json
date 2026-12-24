@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.19",
+  "version": "1.0.4-rc.20",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -46,6 +46,7 @@
     "docs/primary-target-reference-generation.md",
     "docs/printed-field-information-reassessment.md",
     "docs/reconstruction-status-20261111.md",
+    "docs/reviewed-external-standard-evidence.md",
     "docs/redundant-signature-print-proposals.md",
     "docs/scope-field-retry-patch.md",
     "docs/scoped-template-profile.md",
@@ -70,6 +71,7 @@
     "references/wps-native-acceptance.md",
     "requirements-runtime.txt",
     "resources/backend-capabilities.default.json",
+    "resources/reviewed-external-standards.json",
     "schema/assembly-plan.schema.json",
     "schema/backend-capability-registry.schema.json",
     "schema/config-schema-v2.yaml",
@@ -357,7 +359,11 @@
     "tests/test_toc_style_application.py",
     "tests/test_toc_style_theme_slots.py",
     "tests/test_unresolved_role_projection.py",
-    "tests/toc_pipeline_fixture.py"
+    "tests/toc_pipeline_fixture.py",
+    "tests/test_bibliography_edition_gate_isolated.py",
+    "tests/test_bibliography_edition_typed_isolated.py",
+    "tests/test_reviewed_external_standard_registry.py",
+    "tests/test_current_session_external_standard.py"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",

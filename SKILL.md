@@ -76,6 +76,12 @@ report the missing capability rather than claim universal execution.
    rules supply normative scope; direct template facts corroborate and may fill
    silent scalar details. A missing sample is not a prohibition and a direct
    conflict remains unresolved with both sources bound.
+   An explicit reference-standard edition conflict remains a hard unresolved
+   question, not a draft-release exception. For an independently reviewed
+   exact external catalogue snapshot only, use the optional
+   `--external-standard-evidence` with the actual school template; see
+   [reviewed external standard evidence](docs/reviewed-external-standard-evidence.md).
+   Do not assume that a national effective date changes school adoption or CSL.
    Before remote work proceeds, [protect the prepared run and its exact repair
    package on a separately retained private store](docs/durable-checkpoint.md).
    The normal generation command refuses an unprotected case. Do not treat a

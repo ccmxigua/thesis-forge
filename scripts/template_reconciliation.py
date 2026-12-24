@@ -907,6 +907,141 @@ def _declaration_resolution(spec: dict[str, Any], clauses: list[dict[str, Any]],
     return remaining, template_ids
 
 
+def _bibliography_edition_holds(clauses, evidence, sources):
+    """Capture dated GB/T 7714 references; examples are never adoption authority."""
+    def normalized(text):
+        return unicodedata.normalize("NFKC", str(text or ""))
+    def years(text):
+        return sorted(set(re.findall(r"(?<![A-Z0-9])GB\s*/\s*T\s*7714\s*[-–—−]\s*(\d{4})(?!\d)",
+                                     normalized(text), re.I)))
+    # Restrict bare "按" and label/value notation to the standard itself, not
+    # incidental prose. Negative directives are evidence, not affirmative adoption.
+    edition_pattern = r"GB\s*/\s*T\s*7714\s*[-–—−]\s*\d{4}(?!\d)"
+    bibliography_label = (
+        r"(?:参考文献(?:著录(?:规则|格式|标准|规范)?|执行标准|格式|标准|规范)?"
+        r"|文献著录(?:规则|格式|标准|规范)?|引用格式)"
+    )
+    def directive_kind(text):
+        text = normalized(text).lstrip()
+        if (re.match(r"^[\[【]\s*\d+\s*[\]】]", text)
+                or not re.search(r"参考文献|著录|引用格式|bibliograph|reference", text, re.I)
+                or re.match(r"^(?:示例|样例|举例|例句)\s*[:：]", text)
+                or re.match(bibliography_label + r"\s*(?:示例|样例|举例|例句)\s*[:：]", text)
+                or re.match(r"^(?:文献讨论|研究说明)\s*[:：]", text)
+                or re.search(r"(?:相关研究|既有研究|已有研究|某研究)\s*(?:采用|使用|参照|执行|遵循)", text)):
+            return "observed_mention_only"
+        negative = bool(re.search(
+            r"(?:不再|不应|不得|禁止|不可|不必|无须|无需|勿|不)\s*"
+            r"(?:采用|使用|执行|遵照|遵循|按(?:照)?|依据|参照|符合)"
+            r"[^。；;，,]{0,50}" + edition_pattern, text, re.I))
+        directive = bool(re.search(
+            r"遵照|遵循|执行|采用|依据|参照|按照|符合|应按|须按|必须按|must follow|shall follow|shall use",
+            text, re.I))
+        compact = bool(re.search(
+            bibliography_label + r"\s*(?:(?:[:=]\s*)(?:按(?:照)?\s*)?|按(?:照)?\s*)"
+            r"(?:国家标准|国标)?\s*[《“\"]?\s*" + edition_pattern,
+            text, re.I))
+        if negative:
+            return "ambiguous_directive" if len(years(text)) > 1 else "negative_directive"
+        return "explicit_directive" if directive or compact else "observed_mention_only"
+    mentions = []
+    for item in evidence.get("items", []):
+        if item.get("category") != "fixed_text" or not years(item.get("value")):
+            continue
+        text = item["value"]
+        mentions.append({"id": item["id"], "text": text, "edition_years": years(text),
+                         "classification": directive_kind(text),
+                         "source_location": copy.deepcopy(item.get("source_location")),
+                         "provenance": copy.deepcopy(item.get("provenance"))})
+    observations = []
+    explicit_clauses = [clause for clause in clauses
+                        if directive_kind(clause.get("text")) != "observed_mention_only" and years(clause.get("text"))]
+    all_written_years = {year for clause in explicit_clauses
+                         if directive_kind(clause.get("text")) == "explicit_directive"
+                         for year in years(clause.get("text"))}
+    external = sources.get("external_current_standard")
+    external_years = years(external.get("edition")) if isinstance(external, dict) else []
+    for clause in explicit_clauses:
+        text = clause["text"]
+        written_years = years(text)
+        template_different = sorted({
+            year for item in mentions if item["classification"] == "explicit_directive"
+            for year in item["edition_years"] if year not in written_years})
+        negative_template_matching = sorted({
+            year for item in mentions if item["classification"] == "negative_directive"
+            for year in item["edition_years"] if year in written_years})
+        ambiguous_template = sorted({
+            year for item in mentions if item["classification"] == "ambiguous_directive"
+            for year in item["edition_years"]})
+        classification = directive_kind(text)
+        external_different = sorted(set(external_years) - set(written_years))
+        other_written_different = sorted(all_written_years - set(written_years))
+        requires_confirmation = bool(template_different or external_different or other_written_different
+                                     or negative_template_matching or ambiguous_template
+                                     or classification != "explicit_directive"
+                                     or len(written_years) > 1)
+        observations.append({
+            "written": {"clause_id": str(clause["id"]), "text": text,
+                        "edition_years": written_years, "classification": classification,
+                        "evidence_ids": list(clause.get("evidence_ids", []))},
+            "template_mentions": copy.deepcopy(mentions),
+            "explicit_template_different_years": template_different,
+            "negative_template_matching_years": negative_template_matching,
+            "ambiguous_template_edition_years": ambiguous_template,
+            "reported_external_different_years": external_different,
+            "other_written_different_years": other_written_different,
+            "external_current_standard": copy.deepcopy(external),
+            "school_adoption": None,
+            "status": "manual_confirmation_required" if requires_confirmation else "school_written_edition_preserved",
+        })
+    if not explicit_clauses:
+        template_positive = sorted({
+            year for item in mentions if item["classification"] == "explicit_directive"
+            for year in item["edition_years"]})
+        template_negative = sorted({
+            year for item in mentions if item["classification"] == "negative_directive"
+            for year in item["edition_years"]})
+        template_ambiguous = sorted({
+            year for item in mentions if item["classification"] == "ambiguous_directive"
+            for year in item["edition_years"]})
+        direct_mentions = [item for item in mentions if item["classification"] != "observed_mention_only"]
+        if direct_mentions:
+            external_different = sorted(set(external_years) - set(template_positive)) if template_positive else []
+            negative_matching = sorted(set(template_negative) & (set(template_positive) | set(external_years)))
+            requires_confirmation = bool(len(template_positive) > 1 or external_different
+                                         or negative_matching or template_ambiguous
+                                         or (template_negative and not template_positive))
+            observations.append({
+                "written": None,
+                "template_mentions": copy.deepcopy(mentions),
+                "template_directive_years": template_positive,
+                "template_negative_years": template_negative,
+                "ambiguous_template_edition_years": template_ambiguous,
+                "negative_template_matching_years": negative_matching,
+                "reported_external_different_years": external_different,
+                "external_current_standard": copy.deepcopy(external),
+                "school_adoption": None,
+                "status": "manual_confirmation_required" if requires_confirmation else
+                          "template_edition_observed_no_written_adoption",
+            })
+    return observations
+
+
+def template_only_bibliography_blocker(observation, template_source):
+    """An edition conflict observed in the template, never a fictitious written clause."""
+    return {
+        "type": "template_external_bibliography_edition_confirmation_required",
+        "template_evidence_ids": [item["id"] for item in observation["template_mentions"]
+                                  if item["classification"] != "observed_mention_only"],
+        "template_source": copy.deepcopy(template_source),
+        "template_mentions": copy.deepcopy(observation["template_mentions"]),
+        "external_current_standard": copy.deepcopy(observation["external_current_standard"]),
+        "school_adoption": None,
+        "draft_release_allowed": False,
+        "reason": "Template edition evidence and the current source record require school adoption confirmation; no written edition or CSL was inferred.",
+    }
+
+
 def reconcile_template(
     spec: dict[str, Any], clauses: list[dict[str, Any]], questions: list[dict[str, Any]],
     evidence: dict[str, Any], *, sources: dict[str, Any],
@@ -1359,6 +1494,38 @@ def reconcile_template(
                 "reason": "The explicit policy permits a silent scalar formatting value to be filled from unambiguous direct official-template evidence.",
             })
 
+    # The generic scalar reconciler cannot decide a national-standard edition.
+    # Keep source occurrences and block automated generation pending human adoption
+    # verification; do not infer an edition from reference-list examples or change CSL.
+    original_questions_remaining_count = len(remaining_questions)
+    edition_observations = _bibliography_edition_holds(clauses, evidence, sources)
+    edition_holds = [item for item in edition_observations if item["status"] == "manual_confirmation_required"]
+    for hold in edition_holds:
+        written = hold["written"]
+        if written is None:
+            blocker = template_only_bibliography_blocker(hold, sources.get("official_template_source"))
+            if blocker not in working.setdefault("blocking_errors", []):
+                working["blocking_errors"].append(blocker)
+            continue
+        template_ids = [item["id"] for item in hold["template_mentions"]]
+        qid = "TQ-GB7714-" + written["clause_id"]
+        if not any(q.get("id") == qid for q in remaining_questions):
+            remaining_questions.append({
+                "id": qid, "source_type": "bibliography_standard_edition_confirmation",
+                "clause_id": written["clause_id"], "source_text": written["text"],
+                "candidate_roles": ["bibliography_entry"], "requires_clarification": True,
+                "question": "请核实学校当前批次采用的参考文献标准版本；保留书面来源，不按模板样例或新国标自动改版。",
+                "evidence_ids": written["evidence_ids"], "template_evidence_ids": template_ids,
+            })
+        blocker = {"type": "bibliography_standard_edition_confirmation_required",
+                   "clause_ids": [written["clause_id"]], "evidence_ids": written["evidence_ids"],
+                   "template_evidence_ids": template_ids,
+                   "reason": "Dated bibliography standard requires confirmed school adoption; no edition or CSL was automatically selected."}
+        if blocker not in working.setdefault("blocking_errors", []):
+            working["blocking_errors"].append(blocker)
+    if edition_holds:
+        working["status"] = "needs_clarification"
+
     if genuine_conflicts:
         working["status"] = "needs_clarification"
         working.setdefault("blocking_errors", []).extend(copy.deepcopy(genuine_conflicts))
@@ -1372,7 +1539,7 @@ def reconcile_template(
               for state in sorted(RESULT_STATES)}
     report = {
         "schema_version": SCHEMA_VERSION,
-        "status": "conflict" if genuine_conflicts else "reconciled",
+        "status": "conflict" if genuine_conflicts else "needs_clarification" if edition_holds else "reconciled",
         "policy": {
             "written_explicit_requirements_authoritative": True,
             "official_template_may_corroborate": True,
@@ -1384,11 +1551,12 @@ def reconcile_template(
         "sources": copy.deepcopy(sources),
         "summary": {**counts, "results": len(results),
                     "genuine_conflicts": len(genuine_conflicts),
-                    "resolved_questions": len(questions) - len(remaining_questions),
+                    "resolved_questions": len(questions) - original_questions_remaining_count,
                     "remaining_questions": len(remaining_questions),
                     "declaration_template_evidence": len(declaration_template_ids)},
         "results": results,
         "genuine_conflicts": genuine_conflicts,
+        "bibliography_standard_edition": edition_observations,
     }
     return working, remaining_questions, genuine_conflicts, report
 

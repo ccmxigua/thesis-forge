@@ -76,10 +76,44 @@ def verify_template_binding(record: dict, manifest: dict) -> dict:
             target=payload.get('sources',{}).get('structure_source')
             if not isinstance(target,dict) or target.get('sha256')!=inputs['structure_source']['sha256']:
                 raise ValueError('reconciliation does not bind the target thesis structure')
-            if payload.get('status') not in {'pending_semantic_review','reconciled','conflict'}:
+            if payload.get('status') not in {'pending_semantic_review','reconciled','conflict','needs_clarification'}:
                 raise ValueError('two-source reconciliation missing')
         receipts[name]=receipt
     return receipts
+
+
+def verify_external_standard_binding(record: dict, manifest: dict, work: Path) -> None:
+    """Check the reviewed snapshot and every authoritative packet binding."""
+    from requirements_engine import verified_external_standard_evidence
+    if not isinstance(record, dict) or not isinstance(record.get('path'), str):
+        raise ValueError('external standard evidence record missing')
+    if verified_external_standard_evidence(Path(record['path'])) != record:
+        raise ValueError('external standard evidence file or registry changed')
+    stage = manifest['requirements_extraction']
+    extraction_path = Path(stage['manifest']).resolve(strict=True)
+    review = work / 'review/requirements'
+    stage_dir = extraction_path.parent
+    if stage_dir not in (review, work / 'execution/requirements'):
+        raise ValueError('external evidence extraction stage location invalid')
+    if stage.get('sources', {}).get('external_current_standard') != record:
+        raise ValueError('external evidence pipeline manifest differs')
+    def bound(value, key):
+        return isinstance(value, dict) and isinstance(value.get(key), dict) and value[key].get('external_current_standard') == record
+    for directory in {review, stage_dir}:
+        extraction = strict_json_read(directory / 'extraction-manifest.json')
+        if (not isinstance(extraction, dict) or extraction.get('run_id') != manifest['run_id']
+                or not bound(extraction, 'sources') or not bound(extraction, 'runtime_context')):
+            raise ValueError('external evidence extraction binding differs')
+        if not bound(strict_json_read(directory / 'llm-request.json'), 'runtime_context'):
+            raise ValueError('external evidence request binding differs')
+        if not bound(strict_json_read(directory / 'template-reconciliation.json'), 'sources'):
+            raise ValueError('external evidence reconciliation binding differs')
+    chunks = strict_json_read(review / 'llm-request-chunks.json')
+    host_manifest = strict_json_read(review / 'host-agent-review-manifest.json')
+    if (not isinstance(chunks, list) or not chunks
+            or any(not bound(c, 'runtime_context') for c in chunks)
+            or not bound(host_manifest, 'runtime_context')):
+        raise ValueError('external evidence packet binding differs')
 
 
 def overlay_record(path: Path) -> dict:
@@ -114,7 +148,11 @@ def session_context(work_dir: Path) -> dict:
     version=config.get('schema_version')
     valid={'thesis-current-session/v1':CONFIG_KEYS,'thesis-current-session/v2':CONFIG_KEYS|{'style_template'}}
     keys=set(config)
-    if version=='thesis-current-session/v4':
+    if version=='thesis-current-session/v5':
+        required=CONFIG_KEYS|{'style_template','external_standard_evidence'}
+        if not required<=keys or keys-required-{'source_evidence','tex_overlay'}:
+            raise ValueError('invalid external-standard session')
+    elif version=='thesis-current-session/v4':
         required=CONFIG_KEYS|{'tex_overlay'}
         if not required<=keys or keys-required-{'style_template','source_evidence'}:
             raise ValueError('invalid TeX-overlay session')
@@ -160,21 +198,25 @@ def _invoke_pipeline(command: list[str]) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(command,returncode,stdout.getvalue(),stderr.getvalue())
 
 
-def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path,*,author_task_id: str | None=None,style_template: Path | None=None,source_evidence_contract: Path | None=None,tex_overlay: Path | None=None) -> dict:
+def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path,*,author_task_id: str | None=None,style_template: Path | None=None,source_evidence_contract: Path | None=None,tex_overlay: Path | None=None,external_standard_evidence: Path | None=None) -> dict:
     requirements,input,work,campaign=(Path(p).resolve() for p in (requirements,input,work_dir,campaign))
     if work.exists():raise ValueError('existing work directory must use resume; never overwrite it')
     budget=read_budget(campaign)
     template=template_record(style_template) if style_template is not None else None
     if template and template['sha256'] in {sha256_file(requirements),sha256_file(input)}:
         raise ValueError('written requirements, official template and thesis must be distinct source roles')
+    from requirements_engine import verified_external_standard_evidence
+    external=verified_external_standard_evidence(external_standard_evidence)
+    if external and not template:raise ValueError('external standard evidence requires an actual official style template')
     overlay=overlay_record(tex_overlay) if tex_overlay is not None else None
     if overlay and input.suffix.lower()!='.tex':
         raise ValueError('TeX overlay requires TeX input')
-    for source in (requirements,input)+tuple(Path(record['path']) for record in (template,overlay) if record):
+    for source in (requirements,input)+tuple(Path(record['path']) for record in (template,overlay,external) if record):
         if not source.is_file():raise ValueError(f'missing source: {source}')
         if work==source or work in source.parents:raise ValueError('sources must remain outside work directory')
     command=[sys.executable,str(ROOT/'scripts/thesis_format.py'),str(requirements),str(input),'--work-dir',str(work)]
     if template:command+=['--style-template',template['path']]
+    if external:command+=['--external-standard-evidence',external['path']]
     if overlay:command+=['--tex-overlay',overlay['path']]
     result=_invoke_pipeline(command)
     if result.returncode:raise ValueError(f'preparation failed ({result.returncode}); retain {work} for diagnosis: {result.stderr[-1500:]} {result.stdout[-1500:]}')
@@ -198,6 +240,9 @@ def prepare_session(requirements: Path,input: Path,work_dir: Path,campaign: Path
     if overlay:
         verify_overlay_binding(overlay,manifest)
         config.update(schema_version='thesis-current-session/v4',tex_overlay=overlay)
+    if external:
+        verify_external_standard_binding(external,manifest,work)
+        config.update(schema_version='thesis-current-session/v5',external_standard_evidence=external)
     atomic_json(work/CONFIG,config)
     return inspect_session(work)
 
@@ -216,7 +261,25 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
         official_receipts=None
         if 'style_template' in config or source_records.get('official_template_source')=='style_template' or source_records.get('official_template_evidence') is not None:
             try:official_receipts=verify_template_binding(config['style_template'],manifest)
-            except (OSError,ValueError,KeyError,TypeError):reasons.append('official_template_changed_or_unbound')
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):reasons.append('official_template_changed_or_unbound')
+        external_record=config.get('external_standard_evidence')
+        external_bound=None
+        def object_field(value, key):
+            if not isinstance(value, dict) or not isinstance(value.get(key, {}), dict):
+                raise ValueError('invalid external-evidence packet shape')
+            return value.get(key, {})
+        stage_has_external=object_field(object_field(manifest,'requirements_extraction'),'sources').get('external_current_standard') is not None
+        review_extract=strict_json_read(review/'extraction-manifest.json')
+        review_request=strict_json_read(review/'llm-request.json')
+        review_has_external=object_field(review_extract,'sources').get('external_current_standard') is not None or object_field(review_request,'runtime_context').get('external_current_standard') is not None
+        if external_record is not None or stage_has_external or review_has_external:
+            try:
+                if 'style_template' not in config or external_record is None:
+                    raise ValueError('external evidence missing from current session')
+                verify_external_standard_binding(external_record,manifest,work)
+                external_bound=external_record
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                reasons.append('external_standard_changed_or_unbound')
         if 'tex_overlay' in config or source_records.get('tex_overlay') is not None:
             try:verify_overlay_binding(config['tex_overlay'],manifest)
             except (OSError,ValueError,KeyError,TypeError):reasons.append('tex_overlay_changed_or_unbound')
@@ -238,11 +301,14 @@ def inspect_session(work_dir: Path, *, include_checks: bool=True) -> dict:
             if manifest.get('output_artifact',{}).get('sha256')!=candidate_sha:reasons.append('candidate_bytes_unbound_or_changed')
         status['binding']={'run_id':config['run_id'],'requirements_sha256':source_records['requirements']['sha256'],
                            'input_sha256':source_records['source']['sha256'],'code_sha256':config['code_sha256'],'candidate_sha256':candidate_sha}
+        if external_bound:
+            status['binding'].update(external_standard_sha256=external_bound['sha256'],
+                                     external_standard_registry_sha256=external_bound['registry_sha256'])
         if official_receipts:
             status['binding'].update(official_template_sha256=config['style_template']['sha256'],
                                      template_evidence_sha256=official_receipts['template_evidence']['sha256'],
                                      template_reconciliation_sha256=official_receipts['template_reconciliation']['sha256'])
-            if candidate_sha and official_receipts['template_reconciliation']['status']=='pending_semantic_review':
+            if candidate_sha and official_receipts['template_reconciliation']['status'] in {'pending_semantic_review','needs_clarification'}:
                 reasons.append('official_template_reconciliation_pending')
         if reasons:return status
         if candidate_sha:
@@ -397,6 +463,7 @@ def formatter_command(work: Path, config: dict, output: Path | None=None) -> lis
     if output is not None:command.append(str(output))
     command+=['--work-dir',str(work),'--llm-response',receipt['merged_response_path'],'--offline-review-draft']
     if 'style_template' in config:command+=['--style-template',config['style_template']['path']]
+    if 'external_standard_evidence' in config:command+=['--external-standard-evidence',config['external_standard_evidence']['path']]
     if 'tex_overlay' in config:command+=['--tex-overlay',config['tex_overlay']['path']]
     return command
 
@@ -428,6 +495,7 @@ def generate_candidate(work_dir: Path,operation_id: str,*,semantic_response: Pat
     if status['next_action']!='generate_candidate':return status
     ctx=session_context(work);config=ctx['config'];campaign=Path(config['campaign'])
     if 'style_template' in config:verify_template_binding(config['style_template'],ctx['manifest'])
+    if 'external_standard_evidence' in config:verify_external_standard_binding(config['external_standard_evidence'],ctx['manifest'],work)
     if 'tex_overlay' in config:verify_overlay_binding(config['tex_overlay'],ctx['manifest'])
     request=read_semantic_request(work,config,ctx['manifest'])
     if request['checks']:
@@ -467,13 +535,13 @@ def generate_candidate(work_dir: Path,operation_id: str,*,semantic_response: Pat
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
-    run=sub.add_parser('run');run.add_argument('requirements',type=Path);run.add_argument('input',type=Path);run.add_argument('--work-dir',type=Path,required=True);run.add_argument('--campaign',type=Path,required=True);run.add_argument('--author-task-id');school=run.add_mutually_exclusive_group(required=True);school.add_argument('--style-template',type=Path,help='actual supplied school Word template, alongside written requirements');school.add_argument('--requirements-only',action='store_true',help='declare no official Word template was supplied/available');run.add_argument('--source-evidence-contract',type=Path);run.add_argument('--tex-overlay',type=Path)
+    run=sub.add_parser('run');run.add_argument('requirements',type=Path);run.add_argument('input',type=Path);run.add_argument('--work-dir',type=Path,required=True);run.add_argument('--campaign',type=Path,required=True);run.add_argument('--author-task-id');school=run.add_mutually_exclusive_group(required=True);school.add_argument('--style-template',type=Path,help='actual supplied school Word template, alongside written requirements');school.add_argument('--requirements-only',action='store_true',help='declare no official Word template was supplied/available');run.add_argument('--source-evidence-contract',type=Path);run.add_argument('--tex-overlay',type=Path);run.add_argument('--external-standard-evidence',type=Path,help='optional file matching a release-reviewed external standard snapshot; never school adoption')
     for command in ('status','next','resume','prepare-semantic-review','generate'):
         child=sub.add_parser(command);child.add_argument('--work-dir',type=Path,required=True)
         if command=='generate':
             child.add_argument('--local-only',action='store_true',help='explicitly accept a single-host unprotected run');child.add_argument('--operation-id',required=True);child.add_argument('--semantic-response',type=Path)
     a=p.parse_args()
-    if a.command=='run':r=prepare_session(a.requirements,a.input,a.work_dir,a.campaign,author_task_id=a.author_task_id,style_template=a.style_template,source_evidence_contract=a.source_evidence_contract,tex_overlay=a.tex_overlay)
+    if a.command=='run':r=prepare_session(a.requirements,a.input,a.work_dir,a.campaign,author_task_id=a.author_task_id,style_template=a.style_template,source_evidence_contract=a.source_evidence_contract,tex_overlay=a.tex_overlay,external_standard_evidence=a.external_standard_evidence)
     elif a.command=='prepare-semantic-review':r=prepare_semantic_review(a.work_dir)
     elif a.command=='generate':r=generate_candidate(a.work_dir,a.operation_id,semantic_response=a.semantic_response,local_only=a.local_only)
     elif a.command=='next':r=next_action(a.work_dir)

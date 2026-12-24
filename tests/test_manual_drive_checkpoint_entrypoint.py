@@ -31,7 +31,8 @@ def test_real_packaged_generation_waits_for_intent_and_outcome_readback(tmp_path
     d=Document();d.add_heading('第1章 绪论',1);d.add_paragraph('这里是独立生成的匿名合成正文。');d.save(source)
     camp=case/'campaign';work=case/'work'
     cid=cmd('validation_budget.py','init','--campaign',camp)['campaign_id']
-    result=cmd('current_session.py','run',spec,source,'--campaign',camp,'--work-dir',work)
+    # This synthetic case deliberately supplies written requirements only, not a school template.
+    result=cmd('current_session.py','run',spec,source,'--campaign',camp,'--work-dir',work,'--requirements-only')
     assert result['next_action']=='semantic_response',result
     rid=result['binding']['run_id'];store=base/'volatile';store.mkdir(mode=0o700)
     children=[]

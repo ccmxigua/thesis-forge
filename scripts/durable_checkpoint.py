@@ -146,9 +146,40 @@ def collect(plan):
     return files, dirs
 
 
+def bound_external_standard_record(work, cfg, manifest):
+    """A V5 checkpoint must preserve the same evidence in every authoritative stage."""
+    def find(value, section):
+        if not isinstance(value, dict):
+            return None
+        part = value.get(section)
+        return part.get("external_current_standard") if isinstance(part, dict) else None
+    stage = manifest.get("requirements_extraction")
+    review_path = Path(work) / "review/requirements/extraction-manifest.json"
+    extraction = strict_json_read(review_path) if review_path.is_file() else {}
+    config_record = cfg.get("external_standard_evidence")
+    records = [config_record, find(stage, "sources"), find(extraction, "sources"),
+               find(extraction, "runtime_context")]
+    present = ("external_standard_evidence" in cfg
+               or cfg.get("schema_version") == "thesis-current-session/v5"
+               or any(value is not None for value in records))
+    if not present:
+        return None
+    check(cfg.get("schema_version") == "thesis-current-session/v5"
+          and all(isinstance(value, dict) for value in records)
+          and all(value == config_record for value in records),
+          "external_standard_evidence_binding_missing_or_changed")
+    check(config_record.get("registry_schema") == "thesis-reviewed-external-standards/v1"
+          and isinstance(config_record.get("registry_sha256"), str)
+          and re.fullmatch(r"[0-9a-f]{64}", config_record["registry_sha256"])
+          and config_record.get("school_adoption") is None,
+          "external_standard_registry_binding_invalid")
+    return config_record
+
+
 def check_bindings(plan, ledger, files):
     root=Path(plan['root']); work=root/plan['work']; campaign=root/plan['campaign']
     cfg=strict_json_read(work/'current-session.json'); manifest=strict_json_read(work/'pipeline-manifest.json')
+    external_record=bound_external_standard_record(work,cfg,manifest)
     raw=strict_json_loads(ledger.decode())
     check(raw['campaign_id'] == cfg['campaign_id'] == plan['campaign_id']
           and cfg['campaign'] == str(campaign) and cfg['run_id'] == manifest['run_id'] == plan['run_id'],
@@ -168,7 +199,7 @@ def check_bindings(plan, ledger, files):
         src=Path(cfg[name]); rec=manifest['inputs'][key]
         check(src.is_absolute() and src.is_relative_to(root) and str(src.relative_to(root)) in files
               and str(src)==rec['path'] and file_digest(src)==rec['sha256'],'unbound_source_or_requirements')
-    for optional in ('tex_overlay','style_template','source_evidence'):
+    for optional in ('tex_overlay','style_template','source_evidence','external_standard_evidence'):
         if optional in cfg:
             src=Path(cfg[optional]['path'])
             check(src.is_absolute() and src.is_relative_to(root) and str(src.relative_to(root)) in files
@@ -188,6 +219,20 @@ def check_bindings(plan, ledger, files):
             check(stat.S_IFMT(zi.external_attr >> 16) in (0, stat.S_IFREG) and zi.file_size==size, 'runtime_member_type_or_size_mismatch')
             with z.open(name) as f:
                 check(hashlib.file_digest(f,'sha256').hexdigest()==sha,'runtime_member_mismatch')
+        if external_record is not None:
+            registry_path="resources/reviewed-external-standards.json"
+            check(registry_path in declared and registry_path in z.namelist(),
+                  "external_standard_registry_missing_from_checkpoint_runtime")
+            registry_bytes=z.read(registry_path)
+            check(digest(registry_bytes)==external_record["registry_sha256"],
+                  "external_standard_registry_sha_mismatch")
+            registry=strict_json_loads(registry_bytes.decode("utf-8"))
+            snapshot={k:v for k,v in external_record.items()
+                      if k not in {"path","registry_schema","registry_sha256"}}
+            check(isinstance(registry,dict) and registry.get("schema")==external_record["registry_schema"]
+                  and isinstance(registry.get("snapshots"),list)
+                  and sum(item==snapshot for item in registry["snapshots"])==1,
+                  "external_standard_snapshot_not_in_bound_registry")
     records=manifest['code_fingerprint']; pairs=[]
     for x in records['files']:
         check(declared.get(x['path'])==(x['sha256'],x['bytes']),'runtime_differs_from_bound_code')
@@ -332,8 +377,10 @@ def make_plan(case_root,store,campaign,work_dir,runtime_archive,campaign_id,run_
     cfg_path=work/'current-session.json'
     check(not cfg_path.is_symlink() and cfg_path.is_file(),'missing_session_binding')
     cfg=strict_json_read(cfg_path)
+    manifest=strict_json_read(work/'pipeline-manifest.json')
+    bound_external_standard_record(work,cfg,manifest)
     inputs=[cfg['requirements'],cfg['input']]
-    inputs.extend(cfg[key]['path'] for key in ('style_template','source_evidence','tex_overlay') if key in cfg)
+    inputs.extend(cfg[key]['path'] for key in ('style_template','source_evidence','tex_overlay','external_standard_evidence') if key in cfg)
     selection=set(names)
     for value in [*inputs,*include]:
         path=case_member(value,root)

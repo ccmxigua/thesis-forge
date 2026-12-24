@@ -865,6 +865,13 @@ def _compact_runtime_context(value: Any) -> dict[str, Any] | None:
         result["official_template_reference"] = {
             k: copy.deepcopy(reference[k]) for k in ("status", "items", "policy") if k in reference
         }
+    external = value.get("external_current_standard")
+    if isinstance(external, dict):
+        result["external_current_standard"] = {
+            k: copy.deepcopy(external[k])
+            for k in ("kind", "url", "edition", "effective_date", "school_adoption")
+            if k in external
+        }
     if isinstance(value.get("case_id"), str):
         result["case_id"] = value["case_id"]
     result["policy"] = "read_only_semantic_inputs; trusted hashes and provenance omitted"

@@ -2582,6 +2582,7 @@ def _template_conflict_release_gates(
     questions: Any, *, clauses: list[dict[str, Any]], evidence_doc: dict[str, Any],
     template_evidence: Any, official_template_record: dict[str, Any] | None,
     template_evidence_artifact_record: dict[str, Any] | None,
+    external_standard_record: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split typed cross-source template questions into auditable draft gates.
 
@@ -2593,7 +2594,7 @@ def _template_conflict_release_gates(
     if not isinstance(questions, list):
         raise ValueError("template conflict question source must be an array")
     typed = [item for item in questions if isinstance(item, dict) and (
-        item.get("source_type") == "template_reconciliation_conflict"
+        item.get("source_type") in {"template_reconciliation_conflict", "bibliography_standard_edition_confirmation"}
         or "template_evidence_ids" in item
     )]
     if not typed:
@@ -2648,6 +2649,56 @@ def _template_conflict_release_gates(
     for question_index, raw in enumerate(questions):
         if not isinstance(raw, dict):
             raise ValueError(f"template conflict question {question_index} must be an object")
+        if raw.get("source_type") == "bibliography_standard_edition_confirmation":
+            # This is a typed, source-bound pending decision, NOT a draft-release
+            # gate. Keep it in questions; the new hard blocker remains mandatory.
+            from template_reconciliation import _bibliography_edition_holds
+            bound = bind_question_records([raw], clauses, evidence_doc)[0]
+            clause_id = bound["clause_id"]
+            clause = clause_map[clause_id]
+            written_ids = bound.get("evidence_ids", [])
+            template_ids = raw.get("template_evidence_ids")
+            if (
+                bound.get("question_id") != "TQ-GB7714-" + clause_id
+                or raw.get("source_text") != clause.get("text")
+                or written_ids != clause.get("evidence_ids")
+                or raw.get("requires_clarification") is not True
+                or raw.get("candidate_roles") != ["bibliography_entry"]
+                or not isinstance(template_ids, list)
+                or not all(isinstance(value, str) and value for value in template_ids)
+                or len(template_ids) != len(set(template_ids))
+                or set(written_ids) & set(template_ids)
+                or not isinstance(expected_source_sha, str)
+                or re.fullmatch(r"[0-9a-f]{64}", expected_source_sha) is None
+            ):
+                raise ValueError("bibliography edition question has invalid source binding")
+            observations = _bibliography_edition_holds([clause], template_evidence,
+                {"external_current_standard": external_standard_record} if external_standard_record else {})
+            if len(observations) != 1 or template_ids != [
+                item["id"] for item in observations[0]["template_mentions"]
+            ]:
+                raise ValueError("bibliography edition question template evidence does not match current observations")
+            pending_binding = {
+                "written_clause": copy.deepcopy(clause),
+                "written_evidence_items": [
+                    copy.deepcopy(item) for item in evidence_doc["evidence"] if item["id"] in written_ids
+                ],
+                "template_source_path": expected_template_path,
+                "template_source_sha256": expected_source_sha,
+                "template_evidence_artifact_path": template_evidence_artifact_record.get("path"),
+                "template_evidence_artifact_sha256": artifact_sha,
+                "template_evidence_items": [copy.deepcopy(template_by_id[value]) for value in template_ids],
+                "school_adoption_confirmed": False,
+                "draft_release_allowed": False,
+            }
+            if external_standard_record:
+                pending_binding["external_current_standard"] = copy.deepcopy(external_standard_record)
+            if "edition_pending_binding" in raw and raw["edition_pending_binding"] != pending_binding:
+                raise ValueError("bibliography edition question carries a stale pending binding")
+            bound["edition_pending_binding"] = pending_binding
+            remaining.append(bound)
+            continue
+
         if raw.get("source_type") != "template_reconciliation_conflict":
             if "template_evidence_ids" in raw:
                 raise ValueError("untyped question cannot cite template evidence IDs")
@@ -2766,6 +2817,65 @@ def _template_conflict_release_gates(
             ],
         })
     return remaining, gates
+
+
+def _bind_template_only_edition_pending(
+    spec, clauses, reconciliation, template_evidence, official_template_record,
+    template_evidence_artifact_record, external_standard_record,
+):
+    """Rebind template-only edition holds without inventing a written source clause."""
+    from template_reconciliation import _bibliography_edition_holds, template_only_bibliography_blocker
+    kind = "template_external_bibliography_edition_confirmation_required"
+    actual = [item for item in spec.get("blocking_errors", []) if item.get("type") == kind]
+    report_observations = [item for item in (reconciliation or {}).get("bibliography_standard_edition", [])
+                           if item.get("written") is None]
+    if not template_evidence:
+        if actual or report_observations:
+            raise ValueError("template-only edition evidence missing")
+        return []
+    source = template_evidence.get("source")
+    recalculated = [item for item in _bibliography_edition_holds(
+        clauses, template_evidence, {"external_current_standard": external_standard_record}
+        ) if item["written"] is None]
+    if report_observations != recalculated:
+        raise ValueError("template-only edition observations differ from current sources")
+    holds = [item for item in recalculated if item["status"] == "manual_confirmation_required"]
+    expected = [template_only_bibliography_blocker(item, source) for item in holds]
+    if actual != expected:
+        raise ValueError("template-only edition hard blocker differs from current observations")
+    if not holds:
+        return []
+    if (not isinstance(source, dict) or source.get("kind") != "official_template_docx"
+            or not isinstance(official_template_record, dict)
+            or any(source.get(key) != official_template_record.get(key) for key in ("path", "sha256", "bytes"))
+            or not isinstance(source.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", source["sha256"]) is None
+            or not isinstance(template_evidence_artifact_record, dict)
+            or not isinstance(template_evidence_artifact_record.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", template_evidence_artifact_record["sha256"]) is None):
+        raise ValueError("template-only edition evidence artifact or original source differs")
+    sources = (reconciliation or {}).get("sources", {})
+    if (sources.get("official_template_source") != source
+            or sources.get("external_current_standard") != external_standard_record):
+        raise ValueError("template-only edition reconciliation source binding differs")
+    ids = set()
+    for item in template_evidence.get("items", []):
+        item_id = item.get("id")
+        provenance = item.get("provenance")
+        if (not isinstance(item_id, str) or not item_id or item_id in ids
+                or not isinstance(provenance, dict)
+                or provenance.get("source_kind") != "official_template_docx"
+                or provenance.get("source_path") != source["path"]
+                or provenance.get("source_sha256") != source["sha256"]):
+            raise ValueError("template-only edition evidence provenance differs")
+        ids.add(item_id)
+    return [{
+        "observation": copy.deepcopy(hold),
+        "hard_blocker": copy.deepcopy(blocker),
+        "template_evidence_artifact": copy.deepcopy(template_evidence_artifact_record),
+        "school_adoption_confirmed": False,
+        "draft_release_allowed": False,
+    } for hold, blocker in zip(holds, actual)]
 
 
 PREVIEW_PLACEHOLDER_BLOCKERS = {
@@ -2996,6 +3106,7 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
                    help="explicit compatibility override; otherwise a non-empty work directory is rejected")
     p.add_argument("--requirements-dir", type=Path,
                    help="stage-specific requirements artifact directory below --work-dir")
+    p.add_argument("--external-standard-evidence", type=Path, help="reviewed pinned official external standard evidence")
     p.add_argument("--style-template", type=Path,
                    help="official template DOCX used for pre-generation evidence/reconciliation and style-role analysis")
     p.add_argument("--neutral-reference-docx", type=Path,
@@ -3586,6 +3697,8 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
         req_cmd += ["--thesis-profile", str(request_profile_path)]
     if official_template_evidence:
         req_cmd += ["--official-template-evidence-docx", str(official_template_evidence)]
+    if args.external_standard_evidence:
+        req_cmd += ["--external-standard-evidence", str(args.external_standard_evidence.resolve())]
     if args.compliance_mode == "full" or args.strict_release:
         req_cmd.append("--strict-provenance")
     if args.llm_response:
@@ -3785,6 +3898,11 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
                 file_record(official_template_evidence)
                 if official_template_evidence is not None else None
             )
+            from requirements_engine import verified_external_standard_evidence
+            external_record = verified_external_standard_evidence(args.external_standard_evidence)
+            recorded_external = manifest["requirements_extraction"].get("sources", {}).get("external_current_standard")
+            if external_record != recorded_external:
+                raise ValueError("external standard evidence differs from current extraction binding")
             questions, template_conflict_release_gates = _template_conflict_release_gates(
                 questions,
                 clauses=clauses,
@@ -3792,7 +3910,24 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
                 template_evidence=template_evidence,
                 official_template_record=official_template_record,
                 template_evidence_artifact_record=template_artifact_record,
+                external_standard_record=external_record,
             )
+            edition_pending_questions = [
+                item for item in questions
+                if item.get("source_type") == "bibliography_standard_edition_confirmation"
+            ]
+            reconciliation_path = requirements_dir / "template-reconciliation.json"
+            template_only_pending = _bind_template_only_edition_pending(
+                spec, clauses, read_json(reconciliation_path) if reconciliation_path.is_file() else None,
+                template_evidence, official_template_record, template_artifact_record, external_record,
+            )
+            if edition_pending_questions or template_only_pending:
+                manifest["bibliography_standard_edition_pending"] = {
+                    "status": "manual_confirmation_required",
+                    "draft_release_allowed": False,
+                    "questions": copy.deepcopy(edition_pending_questions),
+                    "template_only_pending": template_only_pending,
+                }
             manifest["template_conflict_binding"] = {
                 "status": "bound" if template_conflict_release_gates else "not_applicable",
                 "questions_as_release_gates": len(template_conflict_release_gates),

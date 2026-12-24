@@ -236,7 +236,7 @@ def inspect_readiness(*, root: Path, manifest_sha256: str, campaign: Path,
         else:
             try:
                 config = strict_json_loads(_regular_bytes(Path(work_dir) / 'current-session.json').decode('utf-8'))
-                if not isinstance(config, dict) or config.get('schema_version') not in {f'thesis-current-session/v{v}' for v in range(1,5)}:
+                if not isinstance(config, dict) or config.get('schema_version') not in {f'thesis-current-session/v{v}' for v in range(1,6)}:
                     raise ValueError('unsupported checkpoint')
             except (UnicodeError, ValueError, OSError):
                 block('session_checkpoint_invalid',

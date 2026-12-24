@@ -2881,6 +2881,7 @@ def build_llm_request(questions: list[dict[str, Any]], clauses: list[dict[str, A
                 "For runtime placement, use only the verified runtime_context.runtime_inventory.anchor_inventory.selected binding. Do not infer an insertion anchor from a role name, nearby heading, school name, or chunk-local context. A blocked, zero-match, or multiple-match anchor must remain non-executable.",
                 "The rule_spec is advisory evidence, not authoritative; report disagreements in conflicts.",
                 "When runtime_context.official_template_reference is supplied, read its actual template observations together with written requirements. Treat template facts as corroboration, not invented written clauses; report ambiguity or conflict without silently choosing values, and never copy sample placeholders as author metadata. The host reconciles directly bound scalar template observations where written rules are silent; sample absence is not prohibition.",
+                "An external_current_standard is only a release-reviewed external standard observation. It is not school adoption authority: preserve the actual written edition and template evidence; any incompatible edition remains a separate unresolved question. Never select a new CSL or invent source evidence merely from a national effective date.",
                 "For page numbering, identify the body start with first_heading_1, heading_text, or section_index.",
                 "LLM output is declarative only and must never contain OOXML edits or executable code.",
                 "Use applicability for explicit conditions/exceptions; never hide a condition in free text when it changes whether the requirement applies.",
@@ -5436,7 +5437,79 @@ def normalize_role_line_spacing_units(spec: dict[str, Any]) -> None:
             paragraph["spacing_line_height_pt"] = float(size)
 
 
+def _reviewed_external_standard_registry_path() -> Path:
+    return Path(__file__).resolve().parents[1] / "resources" / "reviewed-external-standards.json"
+
+
+def verified_external_standard_evidence(path: Path | None) -> dict[str, Any] | None:
+    """Bind a caller-supplied file to a release-reviewed snapshot, never school adoption."""
+    if path is None:
+        return None
+    from urllib.parse import urlsplit
+    from datetime import date
+
+    registry_path = _reviewed_external_standard_registry_path()
+    if not registry_path.is_file():
+        raise FileNotFoundError("reviewed external standard registry is missing or not a file")
+    if registry_path.stat().st_size > 256 * 1024:
+        raise ValueError("reviewed external standard registry exceeds size limit")
+    registry_raw = registry_path.read_bytes()
+    policy = strict_json_loads(registry_raw.decode("utf-8"))
+    schema = "thesis-reviewed-external-standards/v1"
+    if not isinstance(policy, dict) or set(policy) != {"schema", "snapshots"} or policy.get("schema") != schema:
+        raise ValueError("invalid reviewed external standard registry")
+    snapshots = policy.get("snapshots")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise ValueError("invalid reviewed external standard snapshot list")
+    fields = {"kind", "bytes", "sha256", "url", "edition", "effective_date", "school_adoption"}
+    index = {}
+    identity = set()
+    for record in snapshots:
+        if not isinstance(record, dict) or set(record) != fields:
+            raise ValueError("invalid reviewed external standard snapshot record")
+        digest = record["sha256"]
+        size = record["bytes"]
+        url = record["url"]
+        edition = record["edition"]
+        effective = record["effective_date"]
+        if (record["kind"] != "independently_reviewed_official_html_snapshot"
+                or type(size) is not int or size <= 0
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not isinstance(url, str) or not isinstance(edition, str)
+                or not re.fullmatch(r"GB/T 7714-\d{4}", edition)
+                or not isinstance(effective, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", effective)
+                or record["school_adoption"] is not None):
+            raise ValueError("invalid reviewed external standard snapshot metadata")
+        u = urlsplit(url)
+        if (u.scheme != "https" or u.netloc != "std.samr.gov.cn"
+                or u.path != "/gb/search/gbDetailedCNF" or not re.fullmatch(r"id=[0-9A-F]{32}", u.query)
+                or u.fragment):
+            raise ValueError("external standard registry URL outside reviewed official source scope")
+        try:
+            date.fromisoformat(effective)
+        except ValueError as exc:
+            raise ValueError("invalid external standard snapshot effective date") from exc
+        if digest in index or (url, edition) in identity:
+            raise ValueError("duplicate reviewed external standard snapshot identity")
+        index[digest] = record
+        identity.add((url, edition))
+    path = path.resolve()
+    if not path.is_file():
+        raise FileNotFoundError("external standard evidence is missing or not a file")
+    if path.stat().st_size not in {record["bytes"] for record in snapshots}:
+        raise ValueError("external standard evidence does not match a release-reviewed official HTML snapshot size")
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    record = index.get(digest)
+    if record is None or len(raw) != record["bytes"]:
+        raise ValueError("external standard evidence does not match a release-reviewed official HTML snapshot")
+    return {**copy.deepcopy(record), "path": str(path), "registry_schema": schema,
+            "registry_sha256": hashlib.sha256(registry_raw).hexdigest()}
+
 def _analyse(args: argparse.Namespace) -> int:
+    external_standard = verified_external_standard_evidence(getattr(args, "external_standard_evidence", None))
+    if external_standard and not args.official_template_evidence_docx:
+        raise ValueError("external standard evidence requires an explicit official template evidence DOCX")
     source = args.input.resolve(); out = args.out.resolve()
     extraction_manifest = prepare_fresh_extraction(source, out, args.run_id)
     extraction_manifest["status"] = "running"
@@ -5597,6 +5670,8 @@ def _analyse(args: argparse.Namespace) -> int:
     supplied_response = None
     expected_provenance = None
     runtime_context: dict[str, Any] = {}
+    if external_standard:
+        runtime_context["external_current_standard"] = copy.deepcopy(external_standard)
     if official_template_evidence is not None:
         # Context is observational, not a replacement source for written clauses.
         # Exact items and source digest are frozen into every review packet.
@@ -5754,6 +5829,8 @@ def _analyse(args: argparse.Namespace) -> int:
         ),
         "structure_source": structure_source_record,
     }
+    if external_standard:
+        reconciliation_sources["external_current_standard"] = copy.deepcopy(external_standard)
     if official_template_evidence is not None and not args.prepare_host_review:
         def question_role_candidates(clause: dict[str, Any]) -> list[str]:
             role, candidates = identify_role(str(clause.get("text") or ""), clause=clause)
@@ -5950,6 +6027,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "input", type=Path,
         help="school requirements Word file (.doc is normalized automatically; .docx passes through)",
     )
+    p.add_argument("--external-standard-evidence", type=Path, help="independently reviewed pinned official evidence extract; never adoption authority")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--structure-docx", type=Path,
                    help="target/source thesis DOCX whose structure informs semantic review; never official-template evidence")

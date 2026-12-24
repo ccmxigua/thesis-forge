@@ -1,0 +1,14 @@
+{
+  "schema": "thesis-reviewed-external-standards/v1",
+  "snapshots": [
+    {
+      "kind": "independently_reviewed_official_html_snapshot",
+      "bytes": 22238,
+      "sha256": "81d616b77405080f498621aa80497e8dbb3c200a7044e6f3aefea943e5b45fa2",
+      "url": "https://std.samr.gov.cn/gb/search/gbDetailedCNF?id=4507EFE13D37CB6AE06397BE0A0A601F",
+      "edition": "GB/T 7714-2025",
+      "effective_date": "2026-07-01",
+      "school_adoption": null
+    }
+  ]
+}

@@ -199,8 +199,11 @@ def _pdf_origin(pdf: fitz.Document, editor: str, system: str) -> dict:
 
 def _docx_layout(docx: Path) -> set[str]:
     """Identify evidence that makes a layout category applicable."""
+    from toc_refresh import toc_style_definitions,toc_style_kind
     present = {"pagination"}
     with ZipFile(docx) as archive:
+        definitions=toc_style_definitions(ElementTree.fromstring(archive.read("word/styles.xml"))
+                                          if "word/styles.xml" in archive.namelist() else None)
         for name in archive.namelist():
             if not re.fullmatch(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
                 continue
@@ -224,7 +227,7 @@ def _docx_layout(docx: Path) -> set[str]:
                 style = item.get(f"{W}val", "").casefold()
                 if style.startswith(("cover", "titlepage", "封面")):
                     present.add("cover")
-                if style.startswith(("toc", "contents", "目录")):
+                if toc_style_kind(item.get(f"{W}val"),definitions):
                     present.add("toc")
     return present
 
@@ -556,6 +559,59 @@ def _native_capture_record(editor: str, files: dict, current: dict, observed_at:
     return request["capture_id"]
 
 
+def _mechanical_toc_evidence(final: Path, pdf: Path, layout: dict, docx_record: dict, pdf_record: dict, review: dict | None = None) -> dict:
+    """Recompute actual rendered TOC labels from exact bound bytes, not review claims."""
+    from native_toc_folio_gate import audit_toc_folios
+    result = audit_toc_folios(final, pdf)
+    if result.get("docx_sha256") != docx_record["sha256"] or result.get("pdf_sha256") != pdf_record["sha256"]:
+        raise ValueError("mechanical TOC evidence artifact hash differs from signed capture")
+    if result["status"] == "hold":
+        raise ValueError("mechanical TOC folio gate: " + ", ".join(
+            str(finding["code"]) for finding in result["findings"]))
+    if layout["toc"]["status"] == "passed" and result["status"] != "verified":
+        raise ValueError("mechanical TOC folio gate: applicable contents lacks a bound serialized TOC")
+    if review is not None:
+        declared = {row["page_number"] for row in review["pages"]
+                    if row["page_map"]["page_type"] == "contents"}
+        origins = {row["source_physical_page"] for row in result["rows"]}
+        scope = {region["physical_page"] for binding in result.get("toc_scope_bindings", [])
+                 for region in binding["regions"]}
+        starts = {binding["start_anchor"]["physical_page"] for binding in result.get("toc_scope_bindings", [])}
+        if not (origins | starts) <= declared <= (scope | starts):
+            raise ValueError("mechanical TOC folio gate: toc_page_map_scope_mismatch")
+        result["page_map_binding"] = {"status": "verified", "declared_contents_pages": sorted(declared),
+                                      "source_row_pages": sorted(origins), "source_title_pages": sorted(starts),
+                                      "source_scope_pages": sorted(scope)}
+    return result
+
+
+def _mechanical_styleref_evidence(final: Path, pdf: Path, spec: dict, docx_record: dict,
+                                  pdf_record: dict, review: dict) -> dict:
+    from applicability import evaluate_applicability
+    from dynamic_styleref_header_gate import audit_styleref_headers
+
+    def requests_dynamic(properties):
+        return properties.get("header_content", {}).get("right_field") == "styleref_heading_1"
+
+    required = requests_dynamic(spec.get("roles", {}).get("header", {})) or any(
+        r.get("role") == "header" and requests_dynamic(r.get("properties", {}))
+        and evaluate_applicability(r.get("applicability"), thesis_profile=spec.get("thesis_profile"))["result"] != "false"
+        for r in spec.get("requirements", [])
+    )
+    result = audit_styleref_headers(final, pdf, require_dynamic=required, require_heading1=required)
+    if result.get("docx_sha256") != docx_record["sha256"] or result.get("pdf_sha256") != pdf_record["sha256"]:
+        raise ValueError("mechanical STYLEREF evidence artifact hash differs from signed capture")
+    if result["status"] == "hold":
+        raise ValueError("mechanical STYLEREF header gate: " + ", ".join(
+            str(finding["code"]) for finding in result["findings"]))
+    if result["status"] == "verified":
+        if {row["physical_page"] for row in result["pages"]} != {
+            row["page_number"] for row in review["pages"]
+        }:
+            raise ValueError("mechanical STYLEREF header gate: styleref_page_map_mismatch")
+    return result
+
+
 def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInputs) -> tuple[dict, dict[str, dict]]:
     import fitz
     from visual_page_review import verify_visual_review_report
@@ -624,6 +680,8 @@ def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInpu
         raise ValueError("full-page review verification failed: " + ", ".join(visual["blockers"]))
     review = _object(review_path)
     layout = _layout_checks(observation["layout"], review, final)
+    toc_evidence = _mechanical_toc_evidence(final, pdf, layout, current, files["pdf"], review)
+    header_evidence = _mechanical_styleref_evidence(final, pdf, _object(inputs.format_spec), current, files["pdf"], review)
     with fitz.open(pdf) as rendered:
         inventory = _font_checks(
             rendered, observation["fonts"], observation.get("font_absences", []),
@@ -638,7 +696,8 @@ def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInpu
         "capture_id": capture_id,
         "page_count": review["page_count"], "visual_run_id": review["run_id"],
         "review_method": review["review_method"], "font_inventory": inventory,
-        "font_checks": observation["fonts"], "layout": layout, "accepted_differences": differences,
+        "font_checks": observation["fonts"], "layout": layout, "mechanical_toc_folio": toc_evidence, "mechanical_styleref": header_evidence,
+        "accepted_differences": differences,
     }, review_dependencies
 
 

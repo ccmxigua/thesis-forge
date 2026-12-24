@@ -1,0 +1,25 @@
+# Bounded desktop-print dynamic header checker (isolated integration candidate)
+
+Authoritative references read 2026-12-24:
+- Microsoft Support, [Field codes: StyleRef field](https://support.microsoft.com/en-us/word/field-codes-styleref-field), syntax/switches and field location: in printed headers, current-page matching style text is selected from the top by default and from the bottom with the last-match switch. If absent, Word searches toward the document start first, then toward the end if no preceding match exists. R4 implements this only with a complete, independently mapped target-style sequence.
+- Microsoft Learn, [MS-OI29500 section 17.16.5.59](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/0f5599c3-3b12-4970-931d-659e489369f4), updated 2019-06-24: Word recognizes numeric heading shorthand, applies its printed-header search behavior to electronic documents, and uses the last-match search direction for the corresponding switch.
+- Microsoft Learn, [HeaderReference](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.headerreference?view=openxml-3.0.1), ISO/IEC 29500-1 header-part relationships, section-specific first/default/even alternatives and inheritance. If alternatives cannot be proven equivalent, this prototype holds instead of selecting logical or physical parity.
+
+Purposely supported:
+- Direct paragraph-style operands by exact unique name or Word Heading 1–9 shorthand. One source field per header, plain literal prefix/suffix, optional last-match and MERGEFORMAT. No numbered or other field result switches, character/derived style guessing, hidden style, nested field or complex header layouts.
+- All possible active headers in an applicable section must have the same field semantics and prefix/suffix. Source section starts must be explicit next-page breaks; each direct body start anchor and selected style paragraph must uniquely match an observable PDF body title, with exact source page geometry and correct section/order.
+- On a page where all relevant source paragraphs are uniquely attributed, use first or last by verified physical order. Actual header is measured from the source-declared top-margin band, with header distance strictly inside it. Text must be on one baseline; per-word PDF drawing trace, non-rendering/transparent checks, simple dark-on-light raster ink and graphical overlap checks supplement the existing visual review. Bright text or complex backgrounds are unresolved, not proof of invisibility.
+- A continuation page with no current-page match uses the closest preceding matched paragraph in the complete same-style source sequence, or (only if no preceding match exists) the first following matched paragraph. This is the documented desktop print search, not the preceding page's rendered header. Every selected style paragraph must have a uniquely visible, correctly ordered PDF body location; explicit next-page section starts must be the first visible body anchor on their mapped physical page. A continuation additionally needs an independent, exact visible body paragraph from the same source section. Source/PDF order contradictions, undiscovered/missing/implicit default style scope, a section-anchor page break, unsupported candidates or ambiguous geometry remain HOLD. No physical-page offset or cached header result is substituted.
+
+Limit: source and PDF bytes are SHA-bound in the report, but they are anonymous synthetic artifacts here, not Word/WPS captures. Mechanical success certifies only this supported subset, not complete raster appearance or native evidence. Keep the existing independent signature/visual gate mandatory. The isolated integration candidate invokes this check after the existing signed per-editor review. The candidate has not been published or installed; long split body paragraphs, unsupported default/derived/character styles, unknown continuation section anchors and budgets remain HOLD. Existing R2, R2b and R3 worktrees and frozen evidence untouched.
+
+
+The frozen R4 prototype remains independent; this integration preserves the independent visual gate.
+Microsoft Support print-location rule and Microsoft Word implementation note
+were re-read on 2026-12-24. The latter specifies that the Word header search
+uses the print rule even for electronic documents; this is not authority for
+claiming a Word web or WPS native execution. There is no automated promotion.
+
+### Source identity and one-sided geometry
+
+A selected-style title that also occurs in any other body paragraph is ambiguous until independent identity can be established; this prototype holds rather than attributing a unique PDF text match to the heading. The header geometry check holds when the entire visible glyph rectangle ends more than 2 pt above the source header distance. The 2 pt separation is a conservative policy tolerance, not a Word baseline formula. Passing this lower-bound check proves neither exact header position nor full geometric compliance; typography and page layout still require native independent visual review.

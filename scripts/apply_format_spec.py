@@ -7398,6 +7398,10 @@ def main(argv: list[str]) -> int:
         del scoped_input
     else:
         doc = Document(args.input)
+    from toc_refresh import cache_preserved_row_style_snapshot, assert_cache_preserved_row_styles
+    preserved_toc_row_styles = cache_preserved_row_style_snapshot(doc)
+    if preserved_toc_row_styles and effective_roles.get("toc"):
+        raise SystemExit("toc_cache_preserved_style_mutation_forbidden: explicit TOC role conflicts with ambiguous preserved identities")
     source_drawing_baseline = audit_drawing_line_boxes(doc)
     # TOC compatibility must use early ownership; the separate 1.0.3
     # execution snapshot below is taken after section/cover preparation.
@@ -7970,9 +7974,11 @@ def main(argv: list[str]) -> int:
         from toc_refresh import request_toc_refresh
         toc_refresh_request = request_toc_refresh(
             doc, apply=True, request_document_update=False)
+        assert_cache_preserved_row_styles(doc,preserved_toc_row_styles)
         doc.save(staged_output)
         canonicalize_docx_zip(staged_output)
         staged_doc = Document(staged_output)
+        assert_cache_preserved_row_styles(staged_doc,preserved_toc_row_styles)
         toc_serialized_sha = hashlib.sha256(staged_output.read_bytes()).hexdigest()
         toc_heading_fonts['serialized_docx_sha256'] = toc_serialized_sha
         toc_style_application['serialized_docx_sha256'] = toc_serialized_sha
@@ -8617,6 +8623,7 @@ def main(argv: list[str]) -> int:
             canonicalize_docx_zip(staged_output)
             # Audit the exact final review artifact, not the pre-scorecard file.
             final_toc_doc = Document(staged_output)
+            assert_cache_preserved_row_styles(final_toc_doc,preserved_toc_row_styles)
             toc_heading_fonts['serialized_audit'] = audit_toc_heading_fonts(final_toc_doc, toc_heading_fonts)
             toc_style_application['serialized_audit'] = audit_toc_style_rules(final_toc_doc, toc_style_application)
             if not (toc_heading_fonts['serialized_audit']['valid'] and toc_style_application['serialized_audit']['valid']):

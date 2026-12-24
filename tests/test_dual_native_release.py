@@ -21,6 +21,8 @@ from unittest.mock import patch
 import fitz
 from docx import Document
 from docx.oxml import OxmlElement
+from docx.shared import Inches, Pt
+from tests.test_native_toc_folio_gate import field, node
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +55,7 @@ def _sign(path: Path, private_key: Path) -> Path:
     return path
 
 
-def _browser_review(work: Path, renderer: str) -> Path:
+def _browser_review(work: Path, renderer: str, applicability_pages=None) -> Path:
     session = HumanVisualReviewSession(
         work / "visual-review-manifest.json", reviewer_claim=f"{renderer} synthetic fixture",
         output_dir=work / "browser",
@@ -76,8 +78,9 @@ def _browser_review(work: Path, renderer: str) -> Path:
             get(f"/?t={session.token}")
             for page in json.loads(get("/session"))["pages"]:
                 number = page["page_number"]
-                using = {"contents_entries_and_targets": 2, "equations_and_symbols": 3,
-                         "tables_and_splits": 3, "figures_and_captions": 3}
+                using = applicability_pages if applicability_pages is not None else {
+                    "contents_entries_and_targets": 2, "equations_and_symbols": 3,
+                    "tables_and_splits": 3, "figures_and_captions": 3}
                 for image in page["images"]:
                     get(f"/image?page={number}&id=" + urllib.parse.quote(image["image_id"]))
                     get("/image-loaded", {key: image[key] for key in ("image_id", "width_px", "height_px")}
@@ -86,10 +89,10 @@ def _browser_review(work: Path, renderer: str) -> Path:
                     "page_number": number,
                     "checklist": [{
                         "item_id": key,
-                        "status": "not_applicable" if key in using and number != using[key] else "pass",
+                        "status": "not_applicable" if key in using and number not in (using[key] if isinstance(using[key],set) else {using[key]}) else "pass",
                         "observation": f"Synthetic {key} check on page {number}.",
                         "reason": "This synthetic page does not contain the checked object or section."
-                                  if key in using and number != using[key] else None,
+                                  if key in using and number not in (using[key] if isinstance(using[key],set) else {using[key]}) else None,
                         "evidence_image_ids": [f"p{number:04d}-full"],
                     } for key in visual.CHECKLIST_ITEMS],
                     "issues": [], "uncertainty_notes": [], "visual_summary": "Legible synthetic page.",
@@ -115,7 +118,21 @@ class DualNativeReleaseTests(unittest.TestCase):
         cls.docx = root / "final.docx"
         doc = Document()
         doc.add_paragraph(LABELS[0])
-        doc.add_paragraph(LABELS[1])
+        doc.sections[0].top_margin = doc.sections[0].bottom_margin = Inches(0.4)
+        doc.sections[0].page_width, doc.sections[0].page_height = Pt(330), Pt(300)
+        doc.sections[0].footer_distance = Inches(0.2)
+        field(doc.sections[0].footer.paragraphs[0], " PAGE ", "3")
+        doc.add_paragraph("CONTENTS")
+        toc = doc.add_paragraph()
+        field(toc, ' TOC \\o "1-3" \\h ')
+        entry = doc.add_paragraph()
+        field(entry, " HYPERLINK \\l _SyntheticTOC ")
+        entry.add_run(LABELS[1])
+        entry.add_run().add_tab()
+        field(entry, " PAGEREF _SyntheticTOC \\h ", "3")
+        for _ in range(2):
+            entry.add_run()._r.append(node("fldChar", fldCharType="end"))
+        doc.add_heading("Body start",1)
         paragraph = doc.add_paragraph(EQUATION_NUMBER)
         math = OxmlElement("m:oMath")
         run = OxmlElement("m:r")
@@ -132,6 +149,9 @@ class DualNativeReleaseTests(unittest.TestCase):
         doc.add_picture(str(picture))
         caption = "Figure 1: Synthetic diagram"
         doc.add_paragraph(caption)
+        heading = doc.add_heading(LABELS[1], 1)
+        heading._p.insert(1, node("bookmarkStart", name="_SyntheticTOC", id="66"))
+        heading._p.append(node("bookmarkEnd", id="66"))
         doc.save(cls.docx)
         samples = [
             ("R1", "cover_title", 1, LABELS[0]), ("R2", "toc_entry", 2, LABELS[1]),
@@ -176,10 +196,10 @@ class DualNativeReleaseTests(unittest.TestCase):
             Image.new("RGB", (32, 24), "green" if editor == "word" else "blue").save(export_image)
             pdf = folder / "render.pdf"
             with fitz.open() as rendered:
-                for text in LABELS:
-                    page = rendered.new_page(width=330, height=220)
+                for idx,text in enumerate(LABELS):
+                    page = rendered.new_page(width=330, height=300)
                     page.insert_font(fontname="fixture", fontbuffer=fitz.Font("cjk").buffer)
-                    page.insert_text((35 if editor == "word" else 37, 52), text, fontname="fixture", fontsize=12)
+                    page.insert_text((35 if editor == "word" else 37, 90 if idx==1 else 52), text, fontname="fixture", fontsize=12)
                 font_names = {"fixture": fitz.Font("cjk"), "roman": fitz.Font("tiro")}
                 page.insert_font(fontname="roman", fontbuffer=font_names["roman"].buffer)
                 x = 220
@@ -190,6 +210,14 @@ class DualNativeReleaseTests(unittest.TestCase):
                 page.insert_text((35, 95), "Synthetic table", fontname="fixture", fontsize=12)
                 page.draw_rect(fitz.Rect(40, 121, 140, 157), color=(0, 0, 1))
                 page.insert_text((35, 174), caption, fontname="fixture", fontsize=12)
+                x0 = 35 if editor == "word" else 37
+                rendered[1].insert_text((x0, 50), "CONTENTS", fontsize=12)
+                rendered[1].insert_text((230, 90), "3", fontsize=12)
+                rendered[1].insert_text((x0, 135), "Body start", fontsize=12)
+                page.insert_text((x0, 220), LABELS[1], fontname="fixture", fontsize=12)
+                page.insert_text((164, 290), "3")
+                rendered[1].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(x0-1, 70, 260, 100),
+                                         "page": 2, "to": fitz.Point(x0, 219)})
                 rendered.set_metadata({"creator": creator, "producer": "macOS Quartz PDFContext"})
                 rendered.save(pdf)
             render_report = folder / "render.json"

@@ -62,6 +62,22 @@ class EditionBoundaryTests(unittest.TestCase):
     w,q,c,r=self.run_case(written,'参考文献示例',ext)
     self.allowed(w,q,r)
     self.assertEqual(r['bibliography_standard_edition'],[])
+ def test_numbered_written_directive_still_holds_against_external(self):
+  ext={'edition':'GB/T 7714-2025','url':'https://example.invalid/standard'}
+  for written in ('【1】参考文献著录应遵照 GB/T 7714-2015 规定。','[1] 参考文献著录应遵照 GB/T 7714-2015 规定。'):
+   with self.subTest(written=written):
+    w,q,c,r=self.run_case(written,'参考文献示例',ext)
+    self.held(w,q,r)
+    self.assertEqual(r['bibliography_standard_edition'][0]['written']['edition_years'],['2015'])
+    self.assertEqual(r['bibliography_standard_edition'][0]['written']['classification'],'explicit_directive')
+    self.assertEqual(r['bibliography_standard_edition'][0]['reported_external_different_years'],['2025'])
+ def test_numbered_bibliographic_samples_remain_observed_mention_only(self):
+  ext={'edition':'GB/T 7714-2025'}
+  for written in ('[1] 某标准 GB/T 7714-2015[S].','[1] 参考文献著录按 GB/T 7714-2015[S].','[1] 作者. 题名[M]. 北京: 出版社, 2015.','[1] 作者. 题名[J]. 期刊, 2015.','[1] 作者. 题名[D]. 北京: 大学, 2015.','[1] 作者. 题名[EB/OL].','【1】 作者. 题名[M]. 北京: 出版社, 2015.'):
+   with self.subTest(written=written):
+    w,q,c,r=self.run_case(written,'参考文献示例',ext)
+    self.allowed(w,q,r)
+    self.assertEqual(r['bibliography_standard_edition'],[])
  def test_template_examples_and_negative_other_edition_do_not_adopt(self):
   for template in ('示例：参考文献采用 GB/T 7714-2025。','参考文献示例：采用 GB/T 7714-2025。','附注：文献著录规则相关研究采用 GB/T 7714-2025。','参考文献不采用 GB/T 7714-2025。'):
    with self.subTest(template=template):

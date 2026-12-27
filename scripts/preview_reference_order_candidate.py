@@ -29,7 +29,7 @@ from saved_docx_guard import check_cache_write_scope
 from section_property_order import RANK, REFERENCES, inspect_section_order, normalize_sections
 from section_story_diagnostic import observe_bindings
 from word_web_header_candidate import (
-    C, P, R, W, Q, RID, Hold, digest, need, parse, refs, same, unique_section_elements, val,
+    C, P, R, W, Q, RID, Hold, digest, field_flag, need, parse, refs, same, unique_section_elements, val,
 )
 from word_web_section_header_cache_refresh import part_for, sha_check
 
@@ -75,16 +75,86 @@ def _bindings(archive, data):
     observe_bindings(doc, archive, parse(archive.read(SETTINGS)), story_sections(doc, archive))
 
 
-def _text_free(story, role, styles):
+def _marker_guard(saved, rels):
+    """A paragraph with no text runs can still print a list label."""
+    unresolved = "new_story_style_unresolved"
+    numbering = "new_story_numbering_unresolved"
+
+    def optional(reltype, part, root):
+        matches = [r for r in rels if r.get("Type") == reltype]
+        path = "word/" + part
+        if not matches and path not in saved.namelist():
+            return None
+        need(len(matches) == 1 and matches[0].get("Target") == part
+             and matches[0].get("TargetMode") is None and path in saved.namelist(), unresolved)
+        node = parse(saved.read(path))
+        need(node.tag == Q(root), unresolved)
+        return node
+
+    nums = optional(R + "/numbering", "numbering.xml", "numbering")
+    linked = {s.get(Q("val")) for s in nums.iter(Q("pStyle"))} if nums is not None else set()
+    effects = optional("http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects",
+                       "stylesWithEffects.xml", "styles")
+    tables = []
+    for root in (parse(saved.read("word/styles.xml")), effects):
+        if root is None:
+            continue
+        entries = root.findall(Q("style"))
+        styles = {s.get(Q("styleId")): s for s in entries}
+        need(root.tag == Q("styles") and styles and all(styles) and len(styles) == len(entries), "ambiguous_style_id")
+        for defaults in root.findall(Q("docDefaults")):
+            need(not any(True for _ in defaults.iter(Q("numPr"), Q("numId"), Q("pStyle"))), numbering)
+        tables.append(styles)
+
+    def check(node):
+        prefix, kind = ("p", "paragraph") if node.tag == Q("p") else ("tbl", "table")
+        props = node.findall(Q(prefix + "Pr"))
+        refs = node.findall(Q(prefix + "Pr") + "/" + Q(prefix + "Style"))
+        need(len(props) <= 1 and len(refs) <= 1, unresolved)
+        if refs:
+            key = refs[0].get(Q("val"))
+            need(key in tables[0], unresolved)
+        else:
+            keys = []
+            for styles in tables:
+                defaults = [k for k, s in styles.items() if s.get(Q("type")) == kind and field_flag(s, "default")]
+                need(len(defaults) == 1, unresolved)
+                keys.extend(defaults)
+            need(len(set(keys)) == 1, unresolved)
+            key = keys[0]
+        # An effects part may omit ordinary styles. Check both definitions of
+        # every used ID, including parents and conditional table properties.
+        pending, visited = [key], set()
+        while pending:
+            sid = pending.pop()
+            need(sid and sid in tables[0] and sid not in visited, unresolved)
+            visited.add(sid)
+            parents = set()
+            for styles in tables:
+                if sid not in styles:
+                    continue
+                style = styles[sid]
+                need(style.get(Q("type")) == kind, unresolved)
+                need(sid not in linked and not any(True for _ in style.iter(Q("numPr"), Q("numId"), Q("pStyle"))),
+                     numbering)
+                base = style.findall(Q("basedOn"))
+                need(len(base) <= 1, unresolved)
+                if base:
+                    parents.add(base[0].get(Q("val")))
+            need(len(parents) <= 1, unresolved)
+            pending.extend(parents)
+    return check
+
+
+def _text_free(story, role, marker_guard):
     need(story.tag == Q("hdr" if role == "header" else "ftr")
          and any(True for _ in story.iter(Q("p"))), "new_story_not_blank")
     for node in story.iter():
         need(not (node.text or "").strip() and not (node.tail or "").strip()
              and all(c.tag in CHILDREN.get(node.tag, ()) for c in node)
              and set(node.attrib).issubset(ATTRIBUTES.get(node.tag, ())), "new_story_not_blank")
-        if node.tag in (Q("pStyle"), Q("tblStyle")):
-            kind = "paragraph" if node.tag == Q("pStyle") else "table"
-            need(styles.get(node.get(Q("val"))) == kind, "new_story_style_unresolved")
+        if node.tag in (Q("p"), Q("tbl")):
+            marker_guard(node)
 
 
 def _positions(raw):
@@ -173,9 +243,7 @@ def _blank_stories(baseline, saved, additions):
          "other_member_changed")
     _only_save_metadata(baseline, saved)
     rels, types = parse(saved.read(RELS)), parse(saved.read(TYPES))
-    entries = parse(saved.read("word/styles.xml")).findall(Q("style"))
-    styles = {entry.get(Q("styleId")): entry.get(Q("type")) for entry in entries}
-    need(styles and all(styles) and len(styles) == len(entries), "ambiguous_style_id")
+    marker_guard = _marker_guard(saved, rels)
     by_id = {r.get("Id"): r for r in rels}
     claimed = set()
     for ref in additions:
@@ -194,7 +262,7 @@ def _blank_stories(baseline, saved, additions):
              and not matches[0].text and matches[0].attrib == {"PartName": "/" + part, "ContentType": mime},
              "story_type_unresolved")
         types.remove(matches[0])
-        _text_free(parse(saved.read(part)), role, styles)
+        _text_free(parse(saved.read(part)), role, marker_guard)
     need(same(rels, parse(baseline.read(RELS))) and same(types, parse(baseline.read(TYPES))),
          "other_relationship_or_type_changed")
 

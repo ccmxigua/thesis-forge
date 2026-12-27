@@ -258,6 +258,9 @@ When a preview appends new default references after the document grid,
 use the [order-only comparison](docs/word-web-post-native-cache-candidates.md#compare-a-saved-header-preview-with-its-exact-baseline)
 on a separate copy with both original downloads and their hashes. Recheck
 the saved slots, visible page contents and print before any later cache work.
+A header without text runs can still display a list marker. Preserve the
+downloads and stop on unresolved numbering or style inheritance in a new
+header or footer. Reordering cannot remove an existing marker.
 
 If a later title edit leaves the section-local cached header stale, or a
 native TOC whole-table refresh returns incorrect printed folios, preserve

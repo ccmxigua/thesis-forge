@@ -660,6 +660,21 @@ unrelated edits and uncertain markup. It permits the narrow save metadata
 changes seen in the control, including one new revision identifier and a
 single core revision increment with a valid, nondecreasing UTC timestamp.
 
+A header or footer can print a number or bullet even when its paragraphs
+have no text runs. In a synthetic Writer print, a list marker was already
+present in the saved copy and remained after reordering. A separate
+control with the same visible text and ordinary paragraph style had no
+marker. This observation describes the mechanical print only.
+
+The command checks explicit and default paragraph and table styles, their
+base styles, conditional properties, document defaults and associations
+from numbering levels. It also checks applicable alternate style definitions.
+It stops when numbering or style ownership is uncertain. A list elsewhere
+in the document does not alone block this operation. Preserve both original
+downloads and inspect the affected header or footer in the native editor.
+Do not remove numbering, change a style or delete a blank story to make
+the check pass.
+
 Removing the added spans from the saved document must reconstruct the
 original `word/document.xml` byte for byte. The candidate moves only those
 spans to the end of the existing reference group. It retains the saved

@@ -32,7 +32,7 @@ def xml(node):
     return BOM + ET.tostring(node, encoding="UTF-8", xml_declaration=True, standalone=True)
 
 
-def make_pair(base, slots=NEW, *, alter=None, initial=None, prefix="w", tracked="false"):
+def make_pair(base, slots=NEW, *, alter=None, initial=None, shared=None, prefix="w", tracked="false"):
     before, saved = base / "before.docx", base / "saved.docx"
     original = base / "synthetic.docx"
     make_source(original, complex_header=True)
@@ -61,6 +61,8 @@ def make_pair(base, slots=NEW, *, alter=None, initial=None, prefix="w", tracked=
 
     old[DOC] = serialize(doc)
     old[SETTINGS] = xml(settings)
+    if shared:
+        shared(old)
     new = dict(old)
     rels, types = parse(new[RELS]), parse(new[CT])
     sections = list(doc.iter(Q("sectPr")))
@@ -338,3 +340,96 @@ class PreviewOrder(TestCase):
                         self.assertEqual(source.read(SETTINGS), result.read(SETTINGS))
                 else :
                     self.assertEqual(state["status"], "hold")
+
+
+    def _style_pair(self, style, *, change=None, accept=False, footer=False, table=False):
+        """Change only the new story's style. Both inputs carry identical definitions."""
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            name = "word/footerX32.xml" if footer else "word/headerX31.xml"
+
+            def content(story):
+                tag = "p"
+                if table:
+                    tag = "tbl"
+                    p = story.find(Q("p"))
+                    t = ET.SubElement(story, Q("tbl"))
+                    ET.SubElement(t, Q("tblPr"))
+                    ET.SubElement(ET.SubElement(t, Q("tblGrid")), Q("gridCol"), {Q("w"): "5000"})
+                    ET.SubElement(ET.SubElement(t, Q("tr")), Q("tc")).append(p)
+                if style is not None:
+                    pr = t.find(Q("tblPr")) if table else ET.SubElement(story.find(Q("p")), Q("pPr"))
+                    ET.SubElement(pr, Q(tag + "Style"), {Q("val"): style})
+
+            a, b = make_pair(root, slots=NEW[1:2] if footer else NEW[:1],
+                             alter=mutate(name, content), shared=change)
+            hashes = [sha(a), sha(b)]
+            dest = root / "new.docx"
+            with ZipFile(b) as source:
+                self.assertFalse(list(parse(source.read(name)).iter(Q("t"))))
+            result = run_pair(a, b, dest, [1])
+            self.assertEqual(hashes, [sha(a), sha(b)])
+            self.assertFalse(result["native_verified"] or result["submission_ready"])
+            self.assertEqual(dest.exists(), accept, result)
+            if accept:
+                self.assertEqual(result["status"], "candidate_requires_native_review")
+                with ZipFile(b) as source, ZipFile(dest) as out:
+                    self.assertEqual([n for n in source.namelist() if out.read(n) != source.read(n)], [DOC])
+            else:
+                self.assertEqual(result["status"], "hold")
+                self.assertIn(result["findings"][0], ("new_story_numbering_unresolved", "new_story_style_unresolved"))
+
+    def test_style_can_generate_a_marker_even_without_text(self):
+        for footer in (False, True):
+            for key in ("ListNumber", "ListBullet", "Normal", "Header", "Footer", None):
+                with self.subTest(style=key, footer=footer):
+                    self._style_pair(key, footer=footer, accept=key not in ("ListNumber", "ListBullet"))
+
+    def test_only_active_style_paths_are_eligible(self):
+        def base(*parents):
+            def change(root):
+                node = ET.SubElement(root, Q("style"), {Q("type"): "paragraph", Q("styleId"): "Local"})
+                for sid in parents:
+                    ET.SubElement(node, Q("basedOn"), {Q("val"): sid})
+            return mutate("word/styles.xml", change)
+
+        for parents, ok in ((("Normal",), True), (("Header",), True), (("ListNumber",), False),
+                            (("Missing",), False), (("Local",), False), (("TableNormal",), False),
+                            (("Normal", "Header"), False)):
+            with self.subTest(based_on=parents):
+                self._style_pair("Local", change=base(*parents), accept=ok)
+
+    def test_numbering_in_defaults_tables_or_associated_levels_holds(self):
+        def number(node):
+            pp = node.find(Q("pPr"))
+            if pp is None:
+                pp = ET.SubElement(node, Q("pPr"))
+            n = ET.Element(Q("numPr"))
+            ET.SubElement(n, Q("numId"), {Q("val"): "5"})
+            pp.insert(0, n)
+
+        def at(key, conditional=False):
+            def change(root):
+                node = next(s for s in root.findall(Q("style")) if s.get(Q("styleId")) == key)
+                if conditional:
+                    node = ET.SubElement(node, Q("tblStylePr"), {Q("type"): "firstRow"})
+                number(node)
+            return change
+
+        def level(root):
+            next(root.iter(Q("pStyle"))).set(Q("val"), "Header")
+
+        for label, part, change, key, table, ok in (
+            ("implicit", "styles", at("Normal"), None, False, False),
+            ("inherited", "styles", at("Normal"), "Header", False, False),
+            ("alternate", "stylesWithEffects", at("Normal"), "Header", False, False),
+            ("docdefaults", "styles", lambda n: number(next(n.iter(Q("pPrDefault")))), "Header", False, False),
+            ("associated", "numbering", level, "Header", False, False),
+            ("unrelated", "styles", at("Footer"), "Header", False, True),
+            ("ordinary table", "styles", at("Footer"), "TableNormal", True, True),
+            ("implicit table", "styles", at("TableNormal"), None, True, False),
+            ("inherited table", "styles", at("TableNormal"), "TableGrid", True, False),
+            ("conditional table", "styles", at("TableNormal", True), "TableNormal", True, False),
+        ):
+            with self.subTest(case=label):
+                self._style_pair(key, change=mutate("word/" + part + ".xml", change), table=table, accept=ok)

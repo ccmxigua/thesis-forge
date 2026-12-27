@@ -430,7 +430,9 @@
     "tests/test_section_header_write_scope.py",
     "tests/test_header_section_order.py",
     "scripts/header_cache_xml.py",
-    "tests/test_header_cache_xml.py"
+    "tests/test_header_cache_xml.py",
+    "scripts/preview_reference_order_candidate.py",
+    "tests/test_preview_reference_order_candidate.py"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",

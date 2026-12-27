@@ -254,6 +254,10 @@ references. Keep the last independently verified download. Recheck all
 sections, including front matter, before preparing a header candidate.
 A misplaced reference or ambiguous property order blocks preparation.
 Preserve the failing revision and [compare the downloads](docs/word-web-post-native-cache-candidates.md#a-existing-section-local-dynamic-chapter-cache-after-a-later-title-edit).
+When a preview appends new default references after the document grid,
+use the [order-only comparison](docs/word-web-post-native-cache-candidates.md#compare-a-saved-header-preview-with-its-exact-baseline)
+on a separate copy with both original downloads and their hashes. Recheck
+the saved slots, visible page contents and print before any later cache work.
 
 If a later title edit leaves the section-local cached header stale, or a
 native TOC whole-table refresh returns incorrect printed folios, preserve

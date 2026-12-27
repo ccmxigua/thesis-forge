@@ -639,6 +639,45 @@ and section attributes independently. Record initial insertion, save and
 reopen, whole-table refresh, native print and actual title and number clicks
 separately. A corrected sequence alone cannot explain a renderer's behavior.
 
+### Compare a saved header preview with its exact baseline
+
+Use this command only on two separately preserved downloads from an
+observed preview operation. Obtain the hashes and affected section numbers
+independently. The example covers sections 1 and 2. Supply each observed
+section once, in ascending order.
+
+    python scripts/preview_reference_order_candidate.py BEFORE.docx SAVED.docx ORDER-ONLY.docx \
+      --baseline-sha256 "$BEFORE_SHA" --saved-sha256 "$SAVED_SHA" \
+      --expected-section 1 --expected-section 2
+
+A valid baseline, resolvable story bindings and an otherwise clean static
+audit are required. Each extra reference must follow `docGrid` and point
+to its own new text-free default header or footer. The baseline must have
+no direct or inherited definition for that slot. First and even variants
+must be disabled or absent. An explicit off value stays intact. The command
+holds on protected or revised content, unbound relationships or styles,
+unrelated edits and uncertain markup. It permits the narrow save metadata
+changes seen in the control, including one new revision identifier and a
+single core revision increment with a valid, nondecreasing UTC timestamp.
+
+Removing the added spans from the saved document must reconstruct the
+original `word/document.xml` byte for byte. The candidate moves only those
+spans to the end of the existing reference group. It retains the saved
+settings, cached results, stories, relationships and other package members.
+The receipt gives one-based sections, original and new byte offsets and a
+digest per span. Exit code 2 leaves the candidate unwritten. A successful
+write requires a new destination and returns `candidate_requires_native_review`.
+
+Check the formerly empty slots visually. A text-free table can still affect
+layout. Compare the editor, a matching Word print and fresh downloads on
+both sides of the print, then repeat after reopening. On one six-page
+control the saved references stayed in order through preview and reopen.
+The editor still showed the old chapter title while print showed the new
+one. In a separate cache-only control the prepared title appeared on the
+chapter and continuation pages until the next title edit. Preserve the
+failed live-update result and repeat all relevant school and native checks.
+Keep TOC refresh, header cache changes and this ordering operation separate.
+
 ## L. Document settings and field requests
 
 Read the input and output audit together with `word/settings.xml`. The

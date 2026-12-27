@@ -941,9 +941,12 @@ def _bibliography_edition_holds(clauses, evidence, sources):
             bibliography_label + r"\s*(?:(?:[:=]\s*)(?:按(?:照)?\s*)?|按(?:照)?\s*)"
             r"(?:国家标准|国标)?\s*[《“\"]?\s*" + edition_pattern,
             text, re.I))
+        mandatory_use = bool(re.fullmatch(
+            bibliography_label + r"\s*(?:必须|应当|一律|须)使用\s*" + edition_pattern + r"[。.]*",
+            text, re.I))
         if negative:
             return "ambiguous_directive" if len(years(text)) > 1 else "negative_directive"
-        return "explicit_directive" if directive or compact else "observed_mention_only"
+        return "explicit_directive" if directive or compact or mandatory_use else "observed_mention_only"
     mentions = []
     for item in evidence.get("items", []):
         if item.get("category") != "fixed_text" or not years(item.get("value")):

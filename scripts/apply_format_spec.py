@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from host_adapters.codex import resolve_reasoning_effort
+from settings_property_order import (
+    active_story_variants, apply_header_parity, check_settings_protection, even_pages_active,
+    existing_settings, first_page_active, plan_header_parity, story_override,
+)
 
 from docx import Document
 from docx.table import Table, _Cell
@@ -2120,12 +2124,11 @@ def _unlink_story_preserving_content(story, force_clone: bool = False) -> None:
 
 def _footer_variants(doc: Document, section, page: dict[str, Any]) -> list[tuple[str, Any, bool]]:
     """Return all footer stories and whether each one is active for rendering."""
-    first_active = bool(page.get("different_first_page", section.different_first_page_header_footer))
-    even_active = bool(page.get("different_odd_even", doc.settings.odd_and_even_pages_header_footer))
+    active = active_story_variants(doc, section, page)
     return [
         ("default", section.footer, True),
-        ("first", section.first_page_footer, first_active),
-        ("even", section.even_page_footer, even_active),
+        ("first", section.first_page_footer, active["first"]),
+        ("even", section.even_page_footer, active["even"]),
     ]
 
 
@@ -2306,14 +2309,13 @@ def apply_scoped_headers(doc: Document, header_scope_plan: dict[str, Any],
     return counts
 
 
-def _existing_active_story_paragraphs(doc: Document, kind: str) -> list[Paragraph]:
+def _existing_active_story_paragraphs(doc: Document, kind: str, page=None) -> list[Paragraph]:
     """Read active story content without materializing or unlinking any part."""
     result = []
     seen = set()
     for section in doc.sections:
-        variants = [("", True),
-                    ("first_page_", section.different_first_page_header_footer),
-                    ("even_page_", doc.settings.odd_and_even_pages_header_footer)]
+        flags = active_story_variants(doc, section, page or {})
+        variants = [("", True), ("first_page_", flags["first"]), ("even_page_", flags["even"])]
         for prefix, active in variants:
             if not active:
                 continue
@@ -2322,6 +2324,35 @@ def _existing_active_story_paragraphs(doc: Document, kind: str) -> list[Paragrap
                     seen.add(paragraph._p)
                     result.append(paragraph)
     return result
+
+
+def _preflight_story_edits(doc, page, kinds, scope):
+    """Reject ambiguous switches and shared inactive targets before formatting any story."""
+    if not kinds:
+        return
+    check_settings_protection(existing_settings(doc))
+    planned = scope.get("sections", []) if scope and scope.get("scoped") else None
+    if planned is not None and len(planned) != len(doc.sections):
+        raise ValueError("source-scoped header topology changed during formatting")
+    for kind in kinds:
+        inherited = {}
+        writable, inactive = set(), set()
+        for index, section in enumerate(doc.sections):
+            active = active_story_variants(doc, section, page)
+            if kind == "header" and planned is not None:
+                active = {v: planned[index]["variants"][v]["active"] for v in active}
+                if any(type(v) is not bool for v in active.values()) or not active["default"]:
+                    raise ValueError("invalid scoped header activation")
+            for variant, prefix in (("default", ""), ("first", "first_page_"), ("even", "even_page_")):
+                story = getattr(section, prefix + kind)
+                if not story.is_linked_to_previous:
+                    inherited[variant] = str(story._definition.partname)
+                    if not active[variant]:
+                        inactive.add(inherited[variant])
+                if active[variant] and variant in inherited:
+                    writable.add(inherited[variant])
+        if writable & inactive:
+            raise ValueError(f"content write would mutate a shared inactive {kind}")
 
 
 def apply_headers_footers(doc: Document, roles: dict[str, Any], page: dict[str, Any],
@@ -2334,6 +2365,12 @@ def apply_headers_footers(doc: Document, roles: dict[str, Any], page: dict[str, 
         raise ValueError("pagination must be applied through execute_section_plan")
     counts = {"headers": 0, "footers": 0, "page_numbers": 0, "page_fields_removed": 0}
     header_spec, footer_spec = roles.get("header", {}), roles.get("footer", {})
+    kinds = []
+    if header_spec or (header_scope_plan and header_scope_plan.get("scoped")):
+        kinds.append("header")
+    if footer_spec:
+        kinds.append("footer")
+    _preflight_story_edits(doc, page, kinds, header_scope_plan)
     # A leaf-only draft rule applies to existing active content, including
     # nested table paragraphs. It cannot create stories, break links, or
     # replace their styles. Explicit content/scoped operations retain their
@@ -2341,7 +2378,7 @@ def apply_headers_footers(doc: Document, roles: dict[str, Any], page: dict[str, 
     for role, role_spec in (("header", header_spec), ("footer", footer_spec)):
         if ((preserve_source_styles or _color_only_role_spec(role_spec)) and _property_only_role_spec(role_spec)
                 and not (role == "header" and header_scope_plan and header_scope_plan.get("scoped"))):
-            for paragraph in _existing_active_story_paragraphs(doc, role):
+            for paragraph in _existing_active_story_paragraphs(doc, role, page):
                 paragraph_spec = role_spec
                 if (role == "footer" and preserve_page_paragraph_layout
                         and _section_page_field_runs(paragraph) and role_spec.get("paragraph")):
@@ -2385,6 +2422,8 @@ def apply_headers_footers(doc: Document, roles: dict[str, Any], page: dict[str, 
         if footer_spec:
             variants = _footer_variants(doc, section, page)
             for footer_type, story, active in variants:
+                if not active:
+                    continue
                 marker = id(story._element)
                 if marker in seen_footers: continue
                 seen_footers.add(marker)
@@ -2420,6 +2459,8 @@ def audit_page_numbering(docx_path: Path, page: dict[str, Any], expected_body_st
         expected_map = {"roman": "lowerRoman", "roman_upper": "upperRoman", "decimal": "decimal"}
         front_reset = next((i for i in range(expected_body_start)
                             if any(locations.get((i, kind), False) for kind in ("default", "first", "even"))), None)
+        settings = etree.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
+        odd_even = even_pages_active(settings)
         for index, sectpr in enumerate(sectprs):
             fmt = page_num.get("front_matter_format") if index < expected_body_start else page_num.get("body_format", "decimal")
             expected_fmt = expected_map.get(fmt, fmt)
@@ -2435,9 +2476,7 @@ def audit_page_numbering(docx_path: Path, page: dict[str, Any], expected_body_st
                                  "required_value": {"format": expected_fmt, "start": expected_start}})
             refs = sectpr.findall("w:footerReference", namespaces=ns)
             refs_by_type = {r.get(qn("w:type"), "default"): r for r in refs}
-            title_page = sectpr.find("w:titlePg", namespaces=ns) is not None
-            settings = etree.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
-            odd_even = settings is not None and settings.find("w:evenAndOddHeaders", namespaces=ns) is not None
+            title_page = first_page_active(sectpr)
             active_types = {"default"}
             if title_page: active_types.add("first")
             if odd_even: active_types.add("even")
@@ -2479,11 +2518,11 @@ def audit_headers(docx_path: Path, roles: dict[str, Any], mappings: dict[str, An
         relroot = etree.fromstring(zf.read("word/_rels/document.xml.rels"))
         rels = {r.get("Id"): r.get("Target") for r in relroot}
         settings = etree.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in zf.namelist() else None
-        even_and_odd = bool(settings is not None and settings.find("w:evenAndOddHeaders", namespaces=ns) is not None)
+        even_and_odd = even_pages_active(settings)
         parts = []
         for sectpr in document.xpath("//w:sectPr", namespaces=ns):
             active_types = {"default"}
-            if sectpr.find("w:titlePg", namespaces=ns) is not None:
+            if first_page_active(sectpr):
                 active_types.add("first")
             if even_and_odd:
                 active_types.add("even")
@@ -2559,6 +2598,18 @@ def apply_page(doc: Document, page: dict[str, Any]) -> None:
     size = _paper_size_twips(page.get("size"))
     orientation = page.get("orientation")
     explicit = _oriented_size(size, orientation) if size else None
+    parity = story_override(page, "different_odd_even")
+    first = story_override(page, "different_first_page")
+    if first is not None:
+        # A malformed switch in a later section must stop an earlier margin write.
+        for section in doc.sections:
+            first_page_active(section._sectPr)
+    settings = existing_settings(doc) if first is not None or parity is not None else None
+    check_settings_protection(settings)
+    if parity and settings is None:
+        settings = doc.settings.element
+    if parity is not None and settings is not None:
+        prepared = plan_header_parity(settings, parity)
     for section in doc.sections:
         if explicit:
             w, h = explicit
@@ -2574,13 +2625,10 @@ def apply_page(doc: Document, page: dict[str, Any]) -> None:
         for key, attr in (("top", "top_margin"), ("bottom", "bottom_margin"), ("left", "left_margin"),
                           ("right", "right_margin"), ("header", "header_distance"), ("footer", "footer_distance"), ("gutter", "gutter")):
             if key in margins: setattr(section, attr, Pt(float(margins[key])))
-        section.different_first_page_header_footer = bool(page.get("different_first_page", section.different_first_page_header_footer))
-    settings = doc.settings.element
-    even = settings.find(qn("w:evenAndOddHeaders"))
-    if page.get("different_odd_even") and even is None:
-        from docx.oxml import OxmlElement
-        settings.append(OxmlElement("w:evenAndOddHeaders"))
-    elif page.get("different_odd_even") is False and even is not None: settings.remove(even)
+        if first is not None:
+            section.different_first_page_header_footer = first
+    if parity is not None and settings is not None:
+        apply_header_parity(settings, prepared)
 
 
 def paragraph_has_drawing(p) -> bool:

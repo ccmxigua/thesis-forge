@@ -25,6 +25,7 @@ from header_scope import compile_header_scope_rules
 from header_scope_audit import audit_scoped_headers
 from obligation_submission_gate import audit_obligation_submission_gate
 from page_field_ops import inspect_docx
+from settings_property_order import even_pages_active, first_page_active
 from paper_size_audit import observed_pdf_dimensions, parse_paper_size
 from render_attestation import load_key, verify as verify_attestation
 from section_model import SectionPlanError, compile_section_plan
@@ -872,7 +873,8 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
             document_rels = _relationship_map(zf, "word/document.xml")
             styles = etree.fromstring(zf.read("word/styles.xml")) if "word/styles.xml" in names else None
             settings = etree.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
-            odd_even = bool(settings is not None and settings.xpath("./w:evenAndOddHeaders", namespaces=NS))
+            odd_even = even_pages_active(settings)
+            activation = spec.get("page") if isinstance(spec.get("page"), dict) else {}
 
             referenced_parts: dict[str, set[str]] = {"header": set(), "footer": set()}
             sectprs = document.xpath("//w:sectPr", namespaces=NS)
@@ -887,9 +889,17 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                 if pg is not None:
                     current["page_number_format"] = pg.get(f"{W}fmt")
                     current["page_number_start"] = pg.get(f"{W}start")
-                title_page = sectpr.find(f"{W}titlePg") is not None
+                title_page = first_page_active(sectpr)
                 current["different_first_page"] = title_page
                 current["different_odd_even"] = odd_even
+                for key in ("different_first_page", "different_odd_even"):
+                    if key in activation and activation[key] is not current[key]:
+                        issues.append(_issue(
+                            "story_activation_mismatch", "critical",
+                            f"Section {index} does not satisfy the explicit {key} switch.",
+                            {"section": index, "property": key,
+                             "expected": activation[key], "actual": current[key]},
+                        ))
                 for kind in ("header", "footer"):
                     explicit_variants: set[str] = set()
                     for ref in sectpr.findall(f"{W}{kind}Reference"):

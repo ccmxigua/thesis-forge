@@ -326,6 +326,9 @@ bibliography:
   # 引用格式：由 entry_prefix / entry_suffix 自动推断 CSL 样式
   # numeric → 编号制 [1][2]（如 GB/T 7714 numeric），author_date → 著者-出版年 (Heston, 1993)
   citation_format: "numeric"            # 合法值: numeric | author_date
+  # 显式的 2025 文章编号显示投影，空值不启用。在此模式中数据库和 CSL 相对于配置文件。
+  article_number_edition: ""
+  database_file: ""
   # CSL 文件路径：相对于管线根目录，numeric 默认 china-national-standard-gb-t-7714-2015-numeric.csl
   csl_file: "csl/china-national-standard-gb-t-7714-2015-numeric.csl"
   pagebreak_before: true

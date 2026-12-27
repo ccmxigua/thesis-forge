@@ -12,6 +12,9 @@ import zipfile
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from section_property_order import insert_section_property, normalize_sections
+from settings_property_order import apply_settings, plan_settings
+
 try:
     import yaml
 except ImportError:
@@ -1118,29 +1121,39 @@ def remove_children(parent: ET.Element, tags: set[str]) -> None:
 
 def configure_footnote_pr(footnote_pr: ET.Element) -> None:
     remove_children(footnote_pr, {qn('w', 'numRestart'), qn('w', 'numFmt')})
-    num_restart = ET.SubElement(footnote_pr, qn('w', 'numRestart'))
-    num_restart.set(qn('w', 'val'), 'eachPage')
-    num_fmt = ET.SubElement(footnote_pr, qn('w', 'numFmt'))
-    num_fmt.set(qn('w', 'val'), FOOTNOTE_NUMFMT)
+    # CT_FtnDocProps extends CT_FtnProps with trailing separator references.
+    # Keep existing position, start, and separator nodes in place.
+    for name, value, later in (
+        ('numFmt', FOOTNOTE_NUMFMT, {qn('w', 'numStart'), qn('w', 'footnote')}),
+        ('numRestart', 'eachPage', {qn('w', 'footnote')}),
+    ):
+        index = next((i for i, child in enumerate(footnote_pr) if child.tag in later), len(footnote_pr))
+        footnote_pr.insert(index, ET.Element(qn('w', name), {qn('w', 'val'): value}))
 
 
 def configure_sectpr(sectpr: ET.Element, *, page_fmt: str, page_start: int | None, header_rid: str | None, footer_rid: str | None) -> None:
+    def new_property(name: str) -> ET.Element:
+        node = ET.Element(qn('w', name))
+        insert_section_property(sectpr, node)
+        return node
+
+    normalize_sections([sectpr])
     remove_children(sectpr, {qn('w', 'headerReference'), qn('w', 'footerReference'), qn('w', 'pgSz'), qn('w', 'pgMar'), qn('w', 'pgNumType'), qn('w', 'footnotePr'), qn('w', 'docGrid')})
 
     if header_rid:
-        hr = ET.SubElement(sectpr, qn('w', 'headerReference'))
+        hr = new_property('headerReference')
         hr.set(qn('w', 'type'), 'default')
         hr.set(qn('r', 'id'), header_rid)
     if footer_rid:
-        fr = ET.SubElement(sectpr, qn('w', 'footerReference'))
+        fr = new_property('footerReference')
         fr.set(qn('w', 'type'), 'default')
         fr.set(qn('r', 'id'), footer_rid)
 
-    pgsz = ET.SubElement(sectpr, qn('w', 'pgSz'))
+    pgsz = new_property('pgSz')
     pgsz.set(qn('w', 'w'), PAGE_W)
     pgsz.set(qn('w', 'h'), PAGE_H)
 
-    pgmar = ET.SubElement(sectpr, qn('w', 'pgMar'))
+    pgmar = new_property('pgMar')
     pgmar.set(qn('w', 'top'), TOP)
     pgmar.set(qn('w', 'right'), RIGHT)
     pgmar.set(qn('w', 'bottom'), BOTTOM)
@@ -1149,15 +1162,15 @@ def configure_sectpr(sectpr: ET.Element, *, page_fmt: str, page_start: int | Non
     pgmar.set(qn('w', 'footer'), FOOTER)
     pgmar.set(qn('w', 'gutter'), '0')
 
-    pgnum = ET.SubElement(sectpr, qn('w', 'pgNumType'))
+    pgnum = new_property('pgNumType')
     pgnum.set(qn('w', 'fmt'), page_fmt)
     if page_start is not None:
         pgnum.set(qn('w', 'start'), str(page_start))
 
-    footnote_pr = ET.SubElement(sectpr, qn('w', 'footnotePr'))
+    footnote_pr = new_property('footnotePr')
     configure_footnote_pr(footnote_pr)
 
-    doc_grid = ET.SubElement(sectpr, qn('w', 'docGrid'))
+    doc_grid = new_property('docGrid')
     doc_grid.set(qn('w', 'linePitch'), LINE_PITCH)
     doc_grid.set(qn('w', 'charSpace'), '0')
 
@@ -1294,12 +1307,13 @@ def make_toc_paragraph() -> ET.Element:
 def update_settings(settings_root: ET.Element) -> None:
     update_fields = settings_root.find(qn('w', 'updateFields'))
     if update_fields is None:
-        update_fields = ET.SubElement(settings_root, qn('w', 'updateFields'))
-    update_fields.set(qn('w', 'val'), 'true')
-
+        update_fields = ET.Element(qn('w', 'updateFields'))
     footnote_pr = settings_root.find(qn('w', 'footnotePr'))
     if footnote_pr is None:
-        footnote_pr = ET.SubElement(settings_root, qn('w', 'footnotePr'))
+        footnote_pr = ET.Element(qn('w', 'footnotePr'))
+    plan = plan_settings(settings_root, {update_fields.tag: update_fields, footnote_pr.tag: footnote_pr})
+    apply_settings(settings_root, plan)
+    update_fields.set(qn('w', 'val'), 'true')
     configure_footnote_pr(footnote_pr)
 
 

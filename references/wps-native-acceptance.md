@@ -24,6 +24,13 @@ with two independent complete reviews bound to the final DOCX bytes.
 4. Refresh complex TOC/page fields natively when needed. For each actual TOC
    entry, click the link and verify the body target, not just cursor motion or
    the outline navigator. Record tested entry/target pairs in the check scope.
+   Test the title text and the actual numeric or Roman page label separately.
+   Record the origin, resulting heading, physical page, printed footer and
+   exact visible error for each click. In separate insertion, reopen and
+   entire-table checks, keep these observations distinct. A successful title
+   or standalone numeric control cannot establish a working TOC page label.
+   Keep a separately downloaded DOCX and native print PDF for the same
+   revision when available. Record any missing export as unavailable.
    Observe displayed page numbers across frontmatter/body/appendix boundaries;
    physical page indexes are not automatically printed page labels.
 5. Inspect source-bound heading keep-with-next behavior, key embedded objects,
@@ -47,3 +54,23 @@ with two independent complete reviews bound to the final DOCX bytes.
 independent/provider/submission flags remain false. Unit-test fixture evidence
 is not production acceptance. Retain unresolved author decisions and testing
 limits in the final result, even when the five scoped checks pass.
+
+## Diagnosing a page label that sometimes opens
+
+On an authorized anonymous copy, record the saved DOCX identity, host,
+zoom and visible row before each trial. Check the entire label center and
+the center of each character separately. If two nearby points differ,
+retain the actual positions and both results. Keep the same starting page
+and caret when comparing positions. Exclude trials where the layout shifted
+before the click. Record transitions, conflicts between the status bar and
+selected heading, or an unobserved error message as such. Do not infer a
+working numeric link from a title click, a tooltip, a jump near the edge,
+or an exported PDF. A coordinate is specific to its viewport and layout.
+
+Keep the native print PDF separate from a local PDF export with hyperlinks.
+Use the [optional, read-only PDF observations](../docs/word-web-post-native-cache-candidates.md#g-optional-pdf-observations)
+to inspect paper size, extracted words, glyph coverage and possible footer
+differences. These observations never change a native acceptance result.
+For header changes, distinguish the actual body text, directory row and
+visible header after the edit, after reopening and after an explicit update.
+A rebuilt directory can show the new title while the header remains stale.

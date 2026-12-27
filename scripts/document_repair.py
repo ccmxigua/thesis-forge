@@ -27,6 +27,7 @@ from apply_format_spec import (
     all_story_paragraphs,
 )
 from format_spec_validation import load_and_validate
+from settings_property_order import set_header_parity
 from section_executor import execute_section_plan
 from section_model import audit_plan_against_docx, compile_section_plan
 from semantic_contract import strict_json_read
@@ -355,7 +356,7 @@ def configure_body_headers(doc: Document, spec: dict[str, Any]) -> dict[str, Any
         raise ValueError("cannot configure headers from an invalid SectionPlan")
     operand, style_evidence = _heading_style_reference(doc)
     even_text = content.get("left_text")
-    doc.settings.odd_and_even_pages_header_footer = True
+    set_header_parity(doc.settings.element, True)
     changed = []
     for index, (section, section_plan) in enumerate(zip(doc.sections, plan["sections"]), 1):
         if section_plan.get("zone") != "body":

@@ -31,6 +31,8 @@ from ooxml_compatibility import NS, W, WP, audit_docx, sha256
 from template_builder import build_template
 from template_profile import compile_profile, load_profile
 from semantic_contract import strict_json_read
+from section_property_order import normalize_sections
+from settings_property_order import normalize_existing_settings
 
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -412,6 +414,17 @@ def build_compatibility_edition(profile_path: Path, output: Path, manifest: Path
         members = {name: archive.read(name) for name in archive.namelist()}
     root = etree.fromstring(members["word/document.xml"])
     fixed_before = _fixed_hashes(root, compiled)
+    # Only current top-level sections. The canonical fixed-block check below
+    # must still reject a changed declaration paragraph before output is written.
+    reordered = normalize_sections(root.xpath(
+        "./w:body/w:p/w:pPr/w:sectPr | ./w:body/w:sectPr", namespaces=NS))
+    settings_reordered = False
+    if "word/settings.xml" in members:
+        settings = etree.fromstring(members["word/settings.xml"])
+        settings_reordered = normalize_existing_settings(settings)
+        if settings_reordered:
+            members["word/settings.xml"] = etree.tostring(settings, xml_declaration=True,
+                                                           encoding="UTF-8", standalone=True)
     changes = []
     anchor_count = 0
     for part in _word_story_parts(members):
@@ -452,6 +465,8 @@ def build_compatibility_edition(profile_path: Path, output: Path, manifest: Path
                                            "static_compatibility_audit": str(audit_path),
                                            "static_compatibility_passed": True},
         "transformations": {"flattened_fields": changes, "floating_drawings_inlined": anchor_count,
+                            "section_properties_reordered": reordered,
+                            "settings_properties_reordered": settings_reordered,
                             "font_declarations_added": added_fonts,
                             "wps_parts_removed": removed_wps,
                             "external_relationships_removed": removed_external,

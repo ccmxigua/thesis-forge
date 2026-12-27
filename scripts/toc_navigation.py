@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy,hashlib,re
 from collections import Counter
 from docx.oxml import OxmlElement
+from settings_property_order import apply_settings, plan_settings
 from docx.text.paragraph import Paragraph
 from lxml import etree
 from toc_refresh import collect_field_ranges,flatten_fields,request_toc_refresh,BLOCKED
@@ -341,8 +342,9 @@ def repair_toc_links(doc,scopes,plan,*,target_policy='strict'):
                 existing=settings.findall(W+'updateFields')
                 if len(existing)>1:raise ValueError('ambiguous refresh setting')
                 settings_node=existing[0]if existing else OxmlElement('w:updateFields')
-                settings_before=(dict(settings_node.attrib),settings_node.getparent())
-                if not existing:settings.append(settings_node)
+                ordered=plan_settings(settings,{settings_node.tag:settings_node})
+                settings_before=(dict(settings_node.attrib),list(settings))
+                apply_settings(settings,ordered)
                 _set_refresh_request(settings_node)
         _registry(doc)
         report['transaction_status']='committed'
@@ -357,9 +359,9 @@ def repair_toc_links(doc,scopes,plan,*,target_policy='strict'):
             except Exception as error:restore_errors.append(str(error))
         if settings_node is not None and settings_before is not None:
             try:
-                attrs,parent=settings_before
-                if parent is None and settings_node.getparent()is not None:settings_node.getparent().remove(settings_node)
-                else:settings_node.attrib.clear();settings_node.attrib.update(attrs)
+                attrs,prior_order=settings_before
+                settings_node.attrib.clear();settings_node.attrib.update(attrs)
+                apply_settings(settings,prior_order)
             except Exception as error:restore_errors.append(str(error))
         restored=(not restore_errors and etree.tostring(doc._element.body)==body_before and
                   (etree.tostring(settings_part.element)if settings_part else None)==settings_xml_before)

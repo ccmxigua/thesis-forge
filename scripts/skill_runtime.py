@@ -14,7 +14,7 @@ import sys
 DEPENDENCIES = {'lxml': '6.1.0', 'python-docx': '1.2.0', 'PyMuPDF': '1.27.2.3',
                 'Pillow': '12.3.0', 'pypdf': '6.6.2', 'PyYAML': '6.0.3'}
 TOOLS = {'bash': ['--version'], 'pandoc': ['--version'], 'soffice': ['--version'], 'pdftoppm': ['-v'], 'pdftotext': ['-v']}
-CAPABILITIES = {'docx', 'tex', 'legacy_doc', 'equation_geometry', 'full_render', 'wps', 'independent_review', 'word_release'}
+CAPABILITIES = {'docx', 'tex', 'article_bibtex', 'article_xdata', 'legacy_doc', 'equation_geometry', 'full_render', 'wps', 'independent_review', 'word_release'}
 
 
 def probe_capabilities(root: Path, requested: list[str]) -> dict:
@@ -37,7 +37,13 @@ def probe_capabilities(root: Path, requested: list[str]) -> dict:
         if not (root / resource).exists():
             missing.append(resource)
     tools = {}
-    for name, flags in TOOLS.items():
+    # Only query optional TeX bibliography engines on an explicit request.
+    probes = dict(TOOLS)
+    if set(requested) & {'article_bibtex', 'article_xdata'}:
+        probes['bibtex'] = ['--version']
+    if 'article_xdata' in requested:
+        probes['biber'] = ['--version']
+    for name, flags in probes.items():
         executable = shutil.which(name)
         info = {'path': executable, 'version': None}
         if executable:
@@ -54,6 +60,19 @@ def probe_capabilities(root: Path, requested: list[str]) -> dict:
                         'full_render': ['soffice', 'pdftoppm']}.items():
         absent = missing + [tool for tool in needs if not tools[tool]['path']]
         capabilities[name] = {'status': 'unavailable' if absent else 'available', 'missing': absent}
+    for name, engines in {'article_bibtex': ['bibtex'], 'article_xdata': ['bibtex', 'biber']}.items():
+        absent = list(capabilities['tex']['missing'])
+        for engine in engines:
+            if tools.get(engine, {}).get('version_probe_returncode') != 0:
+                absent.append(engine)
+        for item in ('resources/article-identifiers.bst', 'scripts/article_number_projection.py',
+                     'csl/china-national-standard-gb-t-7714-2025-numeric.csl'):
+            if not (root / item).is_file():
+                absent.append(item)
+        status = 'unavailable' if absent else 'available'
+        if any(engine not in tools for engine in engines):
+            status = 'not_requested'
+        capabilities[name] = {'status': status, 'missing': absent if status != 'not_requested' else []}
     for name in ('wps', 'independent_review'):
         capabilities[name] = {'status': 'host_check_required', 'missing': ['current host tool observation']}
     capabilities['word_release'] = {'status': 'unavailable', 'missing': ['separate supported Word renderer and verified release evidence']}

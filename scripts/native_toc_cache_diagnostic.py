@@ -1,0 +1,379 @@
+"""Read-only comparison of two saved DOCX TOC caches.
+
+This reports declared section settings, saved field results and exact bookmark
+relationships for a narrow, nested TOC shape. It does not infer what was clicked,
+what command produced a file, which physical page printed, or whether a document
+is releasable. It neither changes nor bypasses the strict native TOC gate.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+from types import SimpleNamespace
+from unicodedata import normalize
+from zipfile import ZipFile, BadZipFile
+
+from docx import Document
+from docx.opc.exceptions import PackageNotFoundError
+from lxml import etree as ET
+
+from native_toc_folio_gate import (
+    DIRECTORY_TITLES, HYPERLINK, PAGEREF, R, W, ancestor, anchor_from, compact, folio,
+    need, section_map, source_rows, text_of,
+)
+from toc_refresh import collect_field_ranges, flatten_fields, toc_style_label_kind
+from word_web_header_candidate import parse
+from saved_docx_guard import RESTRICTED_NAMES, inspect_structure
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def attributes(element):
+    if element is None:
+        return None
+    return {k[len(W):] if k.startswith(W) else k: v for k, v in sorted(element.attrib.items())}
+
+
+def instruction(f):
+    return "".join(f["instruction"]).strip()
+
+
+def fields(story):
+    roots, problems = collect_field_ranges(SimpleNamespace(_element=SimpleNamespace(body=story)))
+    need(not problems, "malformed_story_fields")
+    result = []
+    for f in flatten_fields(roots):
+        if f["opcode"] in ("PAGE", "REF", "STYLEREF"):
+            result.append({"instruction": instruction(f), "cache": "".join(f["cached_text"])})
+    for simple in story.iter(W+"fldSimple"):
+        instr = simple.get(W+"instr", "").strip()
+        if re.match(r"^(?:PAGE|REF|STYLEREF)\b", instr, re.I):
+            result.append({"instruction": instr, "cache": text_of(simple)})
+    return result
+
+
+def sections(doc, archive):
+    observed = []
+    for index, section in enumerate(doc.sections, 1):
+        sp = section._sectPr
+        need(all(len(sp.findall(W+key)) <= 1 for key in ("pgNumType", "type")), "ambiguous_section")
+        stories = {}
+        for kind in ("header", "footer"):
+            explicit = {}
+            for ref in sp.findall(W+kind+"Reference"):
+                variant = ref.get(W+"type")
+                need(variant in {"default","first","even"} and variant not in explicit,
+                     "ambiguous_story_reference")
+                rel = doc.part.rels[ref.get(R+"id")]
+                need(not rel.is_external and rel.reltype == R[1:-1]+"/"+kind, "invalid_story_relationship")
+                part = rel.target_part
+                member = str(part.partname).lstrip("/")
+                raw_story = archive.read(member)
+                story = parse(raw_story)
+                need(story.tag == W+("hdr" if kind == "header" else "ftr"), "wrong_story_type")
+                explicit[variant] = {"part": member, "sha256": digest(raw_story), "fields": fields(story)}
+            stories[kind] = explicit
+        observed.append({"section": index, "pgNumType": attributes(sp.find(W+"pgNumType")),
+                         "break": attributes(sp.find(W+"type")),
+                         "sectPr_c14n_sha256": digest(ET.tostring(sp, method="c14n")),
+                         "stories": stories})
+    return observed
+
+
+def style_conflicts(doc):
+    usage = Counter(node.get(W+"val") for node in doc._element.body.iter(W+"pStyle"))
+    groups = defaultdict(list)
+    for s in doc.styles.element.findall(W+"style"):
+        n = s.find(W+"name")
+        if s.get(W+"type") == "paragraph" and n is not None:
+            label = n.get(W+"val", "")
+            if toc_style_label_kind(label):
+                groups[re.sub(r"[\s_\-]+", "", label.casefold())].append(s.get(W+"styleId"))
+    return {name: {sid: usage[sid] for sid in ids} for name, ids in groups.items() if len(ids) > 1}
+
+
+def saved_rows(doc):
+    """Observe only a complete TOC > HYPERLINK > PAGEREF. Never pair by index."""
+    body = doc._element.body
+    mapping = section_map(doc)
+    roots, errors = collect_field_ranges(doc)
+    need(not errors, "malformed_body_fields")
+    tocs = [f for f in flatten_fields(roots) if f["opcode"] == "TOC"]
+    need(len(tocs) <= 1, "multiple_tocs_outside_diagnostic_scope")
+    starts, ends = defaultdict(list), defaultdict(list)
+    by_id = Counter()
+    for mark in body.iter(W+"bookmarkStart"):
+        starts[mark.get(W+"name")].append(mark)
+        by_id[mark.get(W+"id")] += 1
+    for end in body.iter(W+"bookmarkEnd"):
+        ends[end.get(W+"id")].append(end)
+    order = {node: i for i, node in enumerate(body.iter())}
+    rows = []
+    for toc in tocs:
+        need(toc["parent"] is None and toc["children"] and not toc["unsafe"]
+             and not toc["simple_fields"] and not "".join(toc["cached_text"]).strip(),
+             "unsupported_or_empty_toc_result")
+        for link in toc["children"]:
+            need(link["opcode"] == "HYPERLINK" and link["parent_result"] and not link["unsafe"]
+                 and not link["simple_fields"] and len(link["children"]) == 1, "unexpected_toc_row")
+            ref = link["children"][0]
+            need(ref["opcode"] == "PAGEREF" and ref["parent_result"] and not ref["unsafe"]
+                 and not ref["simple_fields"] and not ref["children"], "unexpected_pagination_field")
+            anchor = anchor_from(HYPERLINK, link)
+            need(anchor == anchor_from(PAGEREF, ref) and len(starts[anchor]) == 1,
+                 "inconsistent_or_missing_target")
+            lp = ancestor(link["begin"], "p")
+            need(lp is not None and all(ancestor(x, "p") is lp for x in
+                 (link["end"], ref["begin"], ref["end"])), "cross_paragraph_row")
+            start = starts[anchor][0]
+            target = ancestor(start, "p")
+            bid = start.get(W+"id")
+            need(target is not None and target.getparent() is body and bid and by_id[bid] == 1
+                 and len(ends[bid]) == 1 and ancestor(ends[bid][0], "p") is target
+                 and order[start] < order[ends[bid][0]]
+                 and not order[toc["begin"]] < order[start] < order[toc["end"]],
+                 "ambiguous_heading_bookmark")
+            title = "".join(link["cached_text"]).strip()
+            token = "".join(ref["cached_text"]).strip()
+            need(title and folio(token), "unresolved_saved_folio")
+            names = []
+            for mark in target.iter(W+"bookmarkStart"):
+                name, key = mark.get(W+"name"), mark.get(W+"id")
+                if (name and key and not name.casefold().startswith("_goback")
+                        and len(starts[name]) == by_id[key] == len(ends[key]) == 1
+                        and ancestor(ends[key][0], "p") is target and order[mark] < order[ends[key][0]]):
+                    names.append(name)
+            rows.append({"anchor": anchor, "target_bookmarks": sorted(names),
+                         "title": title, "target": text_of(target),
+                         "title_matches_target": compact(title) == compact(text_of(target)),
+                         "source_section": mapping[lp]+1, "target_section": mapping[target]+1,
+                         "field_path": ["TOC","HYPERLINK","PAGEREF"],
+                         "hyperlink": instruction(link), "pageref": instruction(ref),
+                         "cached_folio": token, "physical_page": None, "printed_footer": None})
+    need(len(rows) == len({r["anchor"] for r in rows}), "duplicate_toc_target")
+    nested = {node for f in flatten_fields(roots) for node in f["simple_fields"]}
+    def standalone(node):
+        return node not in nested and next(node.iterancestors(W+"fldSimple", W+"hyperlink"), None) is None
+    controls = [{"instruction": instruction(f), "cache": "".join(f["cached_text"])}
+                for f in roots if f["opcode"] in ("PAGEREF", "HYPERLINK")
+                and standalone(f["begin"]) and not f["simple_fields"] and not f["unsafe"]
+                and not f["children"] and re.search(r"\\l\b|^PAGEREF\b", instruction(f), re.I)]
+    for node in body.iter(W+"fldSimple"):
+        if not standalone(node) or any(True for _ in node.iterdescendants(W+"fldSimple", W+"fldChar")):
+            continue
+        value = node.get(W+"instr", "").strip()
+        if re.search(r"^(?:HYPERLINK\s+\\l\b|PAGEREF\b)", value, re.I):
+            controls.append({"instruction": value, "cache": text_of(node)})
+    return rows, [instruction(t) for t in tocs], controls
+
+
+def literal_directory_titles(doc):
+    """Inventory saved title text even if the strict style check stops first.
+
+    This deliberately ignores style names. No title is selected, removed or
+    taken as evidence of a host action, page position or visible formatting.
+    """
+    body = doc._element.body
+    roots, errors = collect_field_ranges(doc)
+    need(not errors and all(f["end"] is not None for f in roots), "malformed_body_fields")
+    order = {node: i for i, node in enumerate(body.iter())}
+    spans = [(order[f["begin"]], order[f["end"]]) for f in roots]
+    tocs = [f for f in roots if f["opcode"] == "TOC"]
+    need(len(tocs) <= 1, "multiple_tocs_outside_diagnostic_scope")
+    toc = tocs[0]["begin"] if tocs else None
+    toc_control = ancestor(toc, "sdt") if toc is not None else None
+    sections = section_map(doc)
+    records = []
+    for p in body.iter(W+"p"):
+        parent = p.getparent()
+        control = None
+        if parent is not body:
+            if parent.tag != W+"sdtContent":
+                continue
+            control = parent.getparent()
+            if control.tag != W+"sdt" or control.getparent() is not body:
+                continue
+        # A field result can contain ordinary paragraphs between begin and
+        # end in different paragraphs. Never reclassify it as a source title.
+        if any(c.tag not in {W+"pPr", W+"r", W+"bookmarkStart", W+"bookmarkEnd"} for c in p):
+            continue
+        if any(c.tag not in {W+"rPr", W+"t"} for r in p.findall(W+"r") for c in r):
+            continue
+        text = "".join(t.text or "" for t in p.findall(W+"r/"+W+"t"))
+        if compact(text).casefold() not in DIRECTORY_TITLES:
+            continue
+        if any(start < order[p] < end for start, end in spans):
+            continue
+        position = "no_toc" if toc is None else ("before" if order[p] < order[toc] else "after")
+        records.append({"text": text, "source_xpath": p.getroottree().getpath(p),
+                        "section": sections[p]+1, "position": position,
+                        "container": "content_control" if control is not None else "body",
+                        "shares_toc_control": control is not None and control is toc_control})
+    return records
+
+
+def observe(path, expected, *, title_context=False, pdf_request=None, section_stories=False):
+    raw = Path(path).read_bytes()
+    need(digest(raw) == expected, "source_sha256_mismatch")
+    with ZipFile(BytesIO(raw)) as z:
+        names = z.namelist()
+        _, restrictions = inspect_structure(z)
+        settings_bytes = z.read("word/settings.xml")
+        settings = parse(settings_bytes)
+        for name in ("word/document.xml", "word/styles.xml"):
+            parse(z.read(name))
+        modes = [el.get(W+"val") for el in settings.iter(W+"compatSetting")
+                 if el.get(W+"name") == "compatibilityMode"]
+        need(len(modes) <= 1, "ambiguous_compatibility_mode")
+        xml_parts = {name: digest(z.read(name)) for name in names if name.endswith((".xml", ".rels"))}
+        doc = Document(BytesIO(raw))
+        section_records = sections(doc, z)
+        extra = {}
+        if section_stories:
+            from section_story_diagnostic import observe_bindings
+            extra["section_stories"] = observe_bindings(doc, z, settings, section_records)
+    rows, codes, controls = saved_rows(doc)
+    strict_issue = None
+    try:
+        strict_rows, _ = source_rows(doc, package=raw)
+        if [(r["anchor"], r["cached_folio"]) for r in strict_rows] != [
+                (r["anchor"], r["cached_folio"]) for r in rows]:
+            strict_issue = "diagnostic_rows_differ_from_strict_source"
+    except ValueError as exc:
+        strict_issue = str(exc)
+    if title_context or pdf_request is not None:
+        titles = literal_directory_titles(doc)
+        if title_context:
+            extra["literal_directory_titles"] = titles
+        if pdf_request is not None:
+            from native_toc_pdf_diagnostic import inspect_pdf
+            extra["pdf_observations"] = inspect_pdf(doc, rows, titles, path, expected, **pdf_request)
+    return {"sha256": expected, "bytes": len(raw), "xml_parts": xml_parts, **extra,
+            "settings": {"sha256": digest(settings_bytes),
+                         "compatibility_mode": modes[0] if modes else None,
+                         "updateFields": attributes(settings.find(W+"updateFields")),
+                         "protection_markup": bool(set(RESTRICTED_NAMES).intersection(restrictions)),
+                         "write_restriction_markers": restrictions},
+            "duplicate_toc_styles": style_conflicts(doc), "strict_source_issue": strict_issue,
+            "toc_count": len(codes), "toc_instructions": codes,
+            "sections": section_records, "rows": rows, "standalone_fields": controls}
+
+
+def difference(left, right):
+    before, after = left["rows"], right["rows"]
+    shape = {(0,0): "no_complex_toc", (0,1): "toc_added", (1,0): "toc_removed",
+             (1,1): "toc_present_in_both"}[left["toc_count"], right["toc_count"]]
+    def fingerprint(side, keys):
+        return [[section[k] for k in keys] for section in side["sections"]]
+    def same(*keys):
+        return fingerprint(left, keys) == fingerprint(right, keys)
+    def identity(row):
+        # Preserve internal spaces. A display-normalized comparison is insufficient for attribution.
+        return row["target_section"], normalize("NFC", row["target"])
+    old_counts, new_counts = (Counter(map(identity, rows)) for rows in (before, after))
+    changes, matched, missing = [], set(), []
+    for original in before:
+        matches = [(other, sorted(set(original["target_bookmarks"]) & set(other["target_bookmarks"])))
+                   for other in after]
+        matches = [(other, names) for other, names in matches if names]
+        need(len(matches) <= 1, "ambiguous_saved_target")
+        # Reusing an auto-generated name after a rebuild is insufficient.
+        # Multiple conflicting identities hold even if the visible text looks plausible.
+        if matches:
+            target, names = matches[0]
+            key = identity(original)
+            if (not key[1].strip() or key != identity(target)
+                    or old_counts[key] != 1 or new_counts[key] != 1):
+                matches = []
+        if not matches:
+            missing.append(original["anchor"])
+            continue
+        need(len(matches) == 1 and matches[0][0]["anchor"] not in matched, "ambiguous_saved_target")
+        other, names = matches[0]
+        matched.add(other["anchor"])
+        if original["cached_folio"] != other["cached_folio"]:
+            changes.append({"shared_bookmarks": names, "before": original["cached_folio"],
+                            "after": other["cached_folio"], "before_anchor": original["anchor"],
+                            "after_anchor": other["anchor"]})
+    a, b = left["xml_parts"], right["xml_parts"]
+    return {"operation_shape": shape, "numbering_equal": same("pgNumType"),
+            "section_properties_equal": same("sectPr_c14n_sha256"),
+            "settings_bytes_equal": left["settings"]["sha256"] == right["settings"]["sha256"],
+            "changed_xml_parts": sorted(n for n in a.keys() | b.keys() if a.get(n) != b.get(n)),
+            "cache_changes": changes, "unmatched_before": missing,
+            "unmatched_after": [r["anchor"] for r in after if r["anchor"] not in matched]}
+
+
+def compare(before, after, *, before_sha, after_sha, title_context=False, after_pdf=None,
+            after_pdf_sha=None, pdf_origin=None, post_pdf_docx=None, pdf_body_y_pt=None,
+            section_stories=False):
+    result = {"protocol": "saved_toc_cache_comparison_v1", "status": "hold", "findings": [],
+              "native_verified": False, "submission_ready": False, "whole_refresh_verified": False,
+              "interactive_click_verified": False, "printed_folios_verified": False}
+    try:
+        pdf_request = None
+        if any(x is not None for x in (after_pdf, after_pdf_sha, pdf_origin, post_pdf_docx, pdf_body_y_pt)):
+            need(after_pdf is not None and after_pdf_sha is not None, "after_pdf_pair_required")
+            pdf_request = dict(after_pdf=after_pdf, after_pdf_sha=after_pdf_sha,
+                               pdf_origin=pdf_origin, post_pdf_docx=post_pdf_docx, pdf_body_y_pt=pdf_body_y_pt)
+        result["before"] = observe(before, before_sha, title_context=title_context,
+                                   section_stories=section_stories)
+        if pdf_body_y_pt is not None and post_pdf_docx is not None:
+            try:
+                need(not Path(before).samefile(post_pdf_docx), "post_pdf_copy_unresolved")
+            except (OSError, TypeError):
+                raise ValueError("post_pdf_copy_unresolved") from None
+        result["after"] = observe(after, after_sha, title_context=title_context, pdf_request=pdf_request,
+                                  section_stories=section_stories)
+        result["comparison"] = difference(result["before"], result["after"])
+        if section_stories:
+            from section_story_diagnostic import compare_bindings
+            result["comparison"]["section_stories"] = compare_bindings(
+                result["before"]["section_stories"], result["after"]["section_stories"])
+        if title_context:
+            result["comparison"]["literal_title_counts"] = {
+                side: len(result[side]["literal_directory_titles"]) for side in ("before", "after")}
+        result["status"] = "diagnostic_only"
+    except (OSError, ValueError, KeyError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError) as exc:
+        result["findings"].append(str(exc))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    parser.add_argument("--before-sha256", required=True)
+    parser.add_argument("--after-sha256", required=True)
+    parser.add_argument("--section-stories", action="store_true",
+                        help="Trace declared and inherited header/footer parts by section and variant")
+    parser.add_argument("--title-context", action="store_true",
+                        help="List literal directory titles outside fields without choosing one")
+    parser.add_argument("--after-pdf", type=Path, help="PDF to inspect next to the AFTER revision")
+    parser.add_argument("--after-pdf-sha256", help="Required SHA-256 of the optional PDF")
+    parser.add_argument("--pdf-origin", choices=["print", "export", "unspecified"],
+                        help="Operator label only. Does not establish a native export.")
+    parser.add_argument("--post-pdf-docx", type=Path,
+                        help="Optional separate download after PDF creation. Must match AFTER exactly.")
+    parser.add_argument("--pdf-body-y-pt", type=float, nargs=2, metavar=("TOP", "BOTTOM"),
+                        help="Inventory literal PDF lines and lower-band text at measured y coordinates. "
+                             "Requires an origin and a separate identical post-PDF download.")
+    args = parser.parse_args()
+    result = compare(args.before, args.after, before_sha=args.before_sha256, after_sha=args.after_sha256,
+                     title_context=args.title_context, after_pdf=args.after_pdf,
+                     after_pdf_sha=args.after_pdf_sha256, pdf_origin=args.pdf_origin,
+                     post_pdf_docx=args.post_pdf_docx, pdf_body_y_pt=args.pdf_body_y_pt,
+                     section_stories=args.section_stories)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 2 if result["status"] == "hold" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

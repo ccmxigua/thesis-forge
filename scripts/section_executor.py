@@ -21,6 +21,11 @@ from docx.text.run import Run
 
 from font_declarations import THEME_ATTRIBUTE, set_explicit_faces
 from word_text_color import set_editable_run_rgb
+from section_property_order import checked_section_order, insert_section_property, normalize_sections
+from settings_property_order import (
+    check_settings_protection, even_pages_active, existing_settings, first_page_active,
+    order_existing_parity, set_header_parity,
+)
 
 from page_field_ops import FORMAT_TO_SWITCH, VARIANTS, parse_field_instruction, story_relationship_references
 
@@ -294,7 +299,7 @@ def _set_page_number_format(section, ooxml_format: str | None, start: int | None
         return
     if node is None:
         node = OxmlElement("w:pgNumType")
-        section._sectPr.append(node)
+        insert_section_property(section._sectPr, node)
     node.set(qn("w:fmt"), ooxml_format)
     if start is None:
         node.attrib.pop(qn("w:start"), None)
@@ -303,20 +308,8 @@ def _set_page_number_format(section, ooxml_format: str | None, start: int | None
 
 
 def normalize_section_property_order(doc: Document) -> int:
-    """Put header/footer references before page setup children in CT_SectPr."""
-    changed = 0
-    reference_tags = {qn("w:headerReference"), qn("w:footerReference")}
-    for section in doc.sections:
-        sectpr = section._sectPr
-        references = [child for child in list(sectpr) if child.tag in reference_tags]
-        if not references or list(sectpr)[:len(references)] == references:
-            continue
-        for child in references:
-            sectpr.remove(child)
-        for index, child in enumerate(references):
-            sectpr.insert(index, child)
-        changed += 1
-    return changed
+    """Preserve values and story bindings while ordering the CT_SectPr children."""
+    return normalize_sections(section._sectPr for section in doc.sections)
 
 
 def _placement_paragraph(story, previous_field_paragraphs: list[Paragraph], section_index: int,
@@ -369,9 +362,37 @@ def execute_section_plan(doc: Document, plan: Mapping[str, Any], *, alignment: s
     if preserve_existing and alignment is not None:
         raise ValueError("page-number alignment requires an explicit numbering format")
 
-    even_odd_values = {bool(section.get("evenAndOdd")) for section in expected}
-    if len(even_odd_values) != 1:
+    if not expected or any(type(row.get(k)) is not bool for row in expected for k in ("evenAndOdd", "titlePg")):
+        raise ValueError("story_activation_not_boolean")
+    parity = expected[0]["evenAndOdd"]
+    if any(row["evenAndOdd"] != parity for row in expected):
         raise ValueError("SectionPlan evenAndOdd must be document-global and consistent")
+
+    # Resolve every source switch before editing any section. An inactive, explicit
+    # definition can share its relationship with a different active variant.
+    settings = existing_settings(doc)
+    check_settings_protection(settings)
+    current_parity = even_pages_active(settings)
+    protected_parts: set[str] = set()
+    font_parts: set[str] = set()
+    for index, (section, row) in enumerate(zip(doc.sections, expected), 1):
+        if row.get("section_index") != index:
+            raise ValueError("SectionPlan sections are not in canonical order")
+        checked_section_order(section._sectPr)
+        first_page_active(section._sectPr)
+        active = {"default": True, "first": row["titlePg"], "even": parity}
+        for variant, enabled in active.items():
+            for kind in ("header", "footer"):
+                if row["stories"][kind][variant].get("active") is not enabled:
+                    raise ValueError("SectionPlan story activation conflicts with the section switches")
+            story = _story(section, "footer", variant)
+            if not enabled and not story.is_linked_to_previous:
+                protected_parts.add(str(story._definition.partname))
+            if enabled and footer_font and (preserve_existing or row.get("page_properties_policy") == "preserve_existing"):
+                font_parts.update(str(p.part.partname) for p in all_story_paragraphs(story)
+                                  if _page_field_runs(p))
+    if protected_parts & font_parts:
+        raise ValueError("PAGE font would mutate a shared inactive footer under preserve-existing policy")
 
     # Snapshot before touching any section: removing PAGE on an unnumbered
     # cover must not erase the font inherited by a later numbered section.
@@ -381,6 +402,8 @@ def execute_section_plan(doc: Document, plan: Mapping[str, Any], *, alignment: s
             if expected[index - 1].get("page_properties_policy") == "preserve_existing":
                 continue
             for variant in VARIANTS:
+                if not expected[index - 1]["stories"]["footer"][variant]["active"]:
+                    continue
                 properties = {}
                 paragraphs = all_story_paragraphs(_story(section, "footer", variant))
                 page_runs = set()
@@ -407,16 +430,18 @@ def execute_section_plan(doc: Document, plan: Mapping[str, Any], *, alignment: s
                         )
                 source_fonts[index, variant] = properties
 
-    doc.settings.odd_and_even_pages_header_footer = even_odd_values.pop()
+    if current_parity != parity:
+        set_header_parity(doc.settings.element, parity)
+    else:
+        order_existing_parity(settings)
     stories: list[dict[str, Any]] = []
     # Clone only genuinely shared explicit parts.  Cloning every section on
     # every pass grows the package and breaks byte-level idempotence.
-    seen_footer_parts: set[str] = set()
+    seen_footer_parts: set[str] = set(protected_parts)
     seen_font_runs: set[Any] = set()
     for index, (section, section_plan) in enumerate(zip(doc.sections, expected), 1):
-        if section_plan.get("section_index") != index:
-            raise ValueError("SectionPlan sections are not in canonical order")
-        section.different_first_page_header_footer = bool(section_plan.get("titlePg"))
+        if first_page_active(section._sectPr) != section_plan["titlePg"]:
+            section.different_first_page_header_footer = section_plan["titlePg"]
         if preserve_existing or section_plan.get("page_properties_policy") == "preserve_existing":
             # The official DOCX already contains the authoritative pgNumType,
             # footer relationships, and PAGE fields.  Do not unlink stories or
@@ -450,6 +475,12 @@ def execute_section_plan(doc: Document, plan: Mapping[str, Any], *, alignment: s
             section_plan.get("start") if section_plan.get("restart") else None,
         )
         for variant in VARIANTS:
+            expectation = section_plan["stories"]["footer"][variant]
+            if not expectation["active"]:
+                stories.append({"section": index, "variant": variant, "active": False,
+                                "required_page_fields": 0, "removed_page_fields": 0,
+                                "preserved_existing": True})
+                continue
             story = _story(section, "footer", variant)
             inherited = all_story_paragraphs(story)
             part_key = str(inherited[0].part.partname) if inherited else None
@@ -468,8 +499,7 @@ def execute_section_plan(doc: Document, plan: Mapping[str, Any], *, alignment: s
                     # placement candidate after cloning the linked story.
                     field_paragraphs.append(paragraph)
                 removed += count
-            expectation = section_plan["stories"]["footer"][variant]
-            required = int(expectation.get("required_page_fields", 0)) if expectation.get("active") else 0
+            required = int(expectation.get("required_page_fields", 0))
             if required not in {0, 1}:
                 raise ValueError("SectionPlan executor supports at most one PAGE field per footer story")
             if required:

@@ -69,6 +69,7 @@ BIBLIOGRAPHY=""
 CSL=""
 MANIFEST=""
 EXTRA_ARGS=()
+DUPLICATE_INPUTS=0
 
 require_value() {
   if [ "$#" -lt 2 ] || [ -z "$2" ]; then
@@ -82,20 +83,24 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --config)
       require_value "$1" "${2:-}"
+      [ -z "$CONFIG" ] || { echo "[convert.sh] more than one config supplied" >&2; exit 2; }
       CONFIG="$2"
       shift 2
       ;;
     --config=*)
+      [ -z "$CONFIG" ] || { echo "[convert.sh] more than one config supplied" >&2; exit 2; }
       CONFIG="${1#--config=}"
       [ -n "$CONFIG" ] || { echo "[convert.sh] empty --config" >&2; exit 2; }
       shift
       ;;
     --metadata)
       require_value "$1" "${2:-}"
+      if [ -n "$METADATA" ]; then DUPLICATE_INPUTS=1; fi
       METADATA="$2"
       shift 2
       ;;
     --metadata=*)
+      if [ -n "$METADATA" ]; then DUPLICATE_INPUTS=1; fi
       METADATA="${1#--metadata=}"
       [ -n "$METADATA" ] || { echo "[convert.sh] empty --metadata" >&2; exit 2; }
       shift
@@ -112,30 +117,36 @@ while [ "$#" -gt 0 ]; do
       ;;
     --bibliography)
       require_value "$1" "${2:-}"
+      if [ -n "$BIBLIOGRAPHY" ]; then DUPLICATE_INPUTS=1; fi
       BIBLIOGRAPHY="$2"
       shift 2
       ;;
     --bibliography=*)
+      if [ -n "$BIBLIOGRAPHY" ]; then DUPLICATE_INPUTS=1; fi
       BIBLIOGRAPHY="${1#--bibliography=}"
       [ -n "$BIBLIOGRAPHY" ] || { echo "[convert.sh] empty --bibliography" >&2; exit 2; }
       shift
       ;;
     --csl)
       require_value "$1" "${2:-}"
+      if [ -n "$CSL" ]; then DUPLICATE_INPUTS=1; fi
       CSL="$2"
       shift 2
       ;;
     --csl=*)
+      if [ -n "$CSL" ]; then DUPLICATE_INPUTS=1; fi
       CSL="${1#--csl=}"
       [ -n "$CSL" ] || { echo "[convert.sh] empty --csl" >&2; exit 2; }
       shift
       ;;
     --manifest)
       require_value "$1" "${2:-}"
+      if [ -n "$MANIFEST" ]; then DUPLICATE_INPUTS=1; fi
       MANIFEST="$2"
       shift 2
       ;;
     --manifest=*)
+      if [ -n "$MANIFEST" ]; then DUPLICATE_INPUTS=1; fi
       MANIFEST="${1#--manifest=}"
       [ -n "$MANIFEST" ] || { echo "[convert.sh] empty --manifest" >&2; exit 2; }
       shift
@@ -184,10 +195,6 @@ if [ -n "$BIBLIOGRAPHY" ] && { [ ! -f "$BIBLIOGRAPHY" ] || [ ! -r "$BIBLIOGRAPHY
   echo "[convert.sh] bibliography is missing or unreadable: $BIBLIOGRAPHY" >&2
   exit 2
 fi
-if [ -n "$CSL" ] && [ -z "$BIBLIOGRAPHY" ]; then
-  echo "[convert.sh] --csl requires --bibliography so citeproc has an input database" >&2
-  exit 2
-fi
 
 OUTPUT_PARENT="$(dirname -- "$OUTPUT")"
 mkdir -p "$OUTPUT_PARENT"
@@ -217,12 +224,30 @@ TMP_TEX="$TMP_DIR/preprocessed.tex"
 TMP_DOCX="$TMP_DIR/raw.docx"
 REFERENCE_DOCX="$TMP_DIR/reference.docx"
 SEMANTIC_METADATA="$TMP_DIR/semantic-metadata.json"
+RENDER_METADATA="$TMP_DIR/render-semantics.json"
 DEPENDENCY_MANIFEST="$TMP_DIR/source-dependencies.json"
 
 echo "[convert.sh] resolving configuration $CONFIG..." >&2
 "$PYTHON_BIN" "$CONFIG_LOADER" "$SCHEMA" "$CONFIG" "$RESOLVED_CONFIG" --strict --report "$CONFIG_REPORT"
-"$PYTHON_BIN" "$MAPPER" "$RESOLVED_CONFIG" "$METADATA_OUT"
+"$PYTHON_BIN" "$MAPPER" "$RESOLVED_CONFIG" "$METADATA_OUT" --pandoc-view
 
+# Stage an explicitly requested display-only bibliography before citeproc.
+PROJECTION="$TMP_DIR/article-numbers.json"
+"$PYTHON_BIN" "$SCRIPT_DIR/scripts/article_number_projection.py" \
+  --config "$RESOLVED_CONFIG" --overlay "$CONFIG" --directory "$TMP_DIR" \
+  --pandoc "$PANDOC_BIN" --output "$OUTPUT" --manifest "$MANIFEST" \
+  --bibliography "$BIBLIOGRAPHY" --csl "$CSL" --metadata "$METADATA" \
+  --extra-count "${#EXTRA_ARGS[@]}" --duplicates "$DUPLICATE_INPUTS"
+if [ -f "$PROJECTION" ]; then
+  BIBLIOGRAPHY="$TMP_DIR/display.json"
+  CSL="$TMP_DIR/style.csl"
+  if [ -n "$METADATA" ]; then METADATA="$TMP_DIR/inline.yaml"; fi
+fi
+
+if [ -n "$CSL" ] && [ -z "$BIBLIOGRAPHY" ]; then
+  echo "[convert.sh] --csl requires --bibliography so citeproc has an input database" >&2
+  exit 2
+fi
 if [ -n "$BIBLIOGRAPHY" ]; then
   if [ -z "$CSL" ]; then
     CSL="$($PYTHON_BIN -c 'import sys, yaml; config = yaml.safe_load(open(sys.argv[1], encoding="utf-8")); print((config.get("bibliography") or {}).get("csl_file") or "")' "$RESOLVED_CONFIG")"
@@ -259,10 +284,11 @@ fi
 if [ -n "$BIBLIOGRAPHY" ]; then
   PREPROCESS_ARGS+=(--preserve-citations)
 fi
+if [ -f "$PROJECTION" ]; then PREPROCESS_ARGS+=(--external-article-numbers "$PROJECTION"); fi
 "$PYTHON_BIN" "$PREPROCESS" "${PREPROCESS_ARGS[@]}"
 
 echo "[convert.sh] extracting semantic metadata..." >&2
-"$PYTHON_BIN" "$EXTRACT_SEMANTICS" "$INPUT" "$SEMANTIC_METADATA" >/dev/null
+"$PYTHON_BIN" "$EXTRACT_SEMANTICS" "$INPUT" "$SEMANTIC_METADATA" --pandoc-view-out "$RENDER_METADATA" >/dev/null
 
 INPUT_DIR="$(CDPATH= cd -- "$(dirname -- "$INPUT")" && pwd)"
 PANDOC_ARGS=(
@@ -272,7 +298,7 @@ PANDOC_ARGS=(
   --standalone
   --reference-doc="$REFERENCE_DOCX"
   --lua-filter="$FILTER"
-  --metadata-file="$SEMANTIC_METADATA"
+  --metadata-file="$RENDER_METADATA"
   --metadata-file="$METADATA_OUT"
   --resource-path="$INPUT_DIR:$SCRIPT_DIR"
   -o "$TMP_DOCX"
@@ -292,24 +318,33 @@ if [ -n "$BIBLIOGRAPHY" ]; then
     --metadata=reference-section-title:参考文献
   )
 fi
+if [ -f "$PROJECTION" ]; then PANDOC_ARGS+=(--fail-if-warnings); fi
 if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
   PANDOC_ARGS+=("${EXTRA_ARGS[@]}")
+fi
+
+# Citeproc and any explicitly requested filters have consumed these path options.
+if [ -n "$BIBLIOGRAPHY" ]; then
+  PANDOC_ARGS+=(--lua-filter="$SCRIPT_DIR/filters/omit-bibliography-paths.lua")
 fi
 
 echo "[convert.sh] running pandoc..." >&2
 "$PANDOC_BIN" "${PANDOC_ARGS[@]}"
 
 echo "[convert.sh] postprocessing..." >&2
-"$PYTHON_BIN" "$POSTPROCESS" "$TMP_DOCX" "$OUTPUT" --config "$RESOLVED_CONFIG"
+POST_OUTPUT="$OUTPUT"
+if [ -f "$PROJECTION" ]; then POST_OUTPUT="$TMP_DIR/verified-candidate.docx"; fi
+"$PYTHON_BIN" "$POSTPROCESS" "$TMP_DOCX" "$POST_OUTPUT" --config "$RESOLVED_CONFIG"
 
 if [ -n "$MANIFEST" ]; then
   MANIFEST_ARGS=(
-    "$MANIFEST" --input "$INPUT" --output "$OUTPUT" --config "$RESOLVED_CONFIG" --input-config "$CONFIG" --dependencies "$DEPENDENCY_MANIFEST"
+    "$MANIFEST" --input "$INPUT" --output "$POST_OUTPUT" --config "$RESOLVED_CONFIG" --input-config "$CONFIG" --dependencies "$DEPENDENCY_MANIFEST"
     --pandoc "$PANDOC_BIN" --python "$PYTHON_BIN"
   )
   if [ -n "$BIBLIOGRAPHY" ]; then
     MANIFEST_ARGS+=(--bibliography "$BIBLIOGRAPHY" --csl "$CSL")
   fi
+  if [ -f "$PROJECTION" ]; then MANIFEST_ARGS+=(--article-number-projection "$PROJECTION" --publish-projected-docx "$OUTPUT"); fi
   "$PYTHON_BIN" "$MANIFEST_WRITER" "${MANIFEST_ARGS[@]}"
 fi
 

@@ -21,6 +21,8 @@ from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from settings_property_order import active_story_variants
+
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "format-spec.schema.json"
 
@@ -380,29 +382,25 @@ def prepare_header_scope_boundaries(doc: Any, spec: Mapping[str, Any]) -> dict[s
 
 
 def _story_details(story: Any) -> dict[str, Any]:
-    text = "\n".join(paragraph.text for paragraph in story.paragraphs)
+    linked = bool(story.is_linked_to_previous)
+    while story is not None and story.is_linked_to_previous:
+        story = story._prior_headerfooter
+    paragraphs = story.paragraphs if story is not None else []
+    text = "\n".join(paragraph.text for paragraph in paragraphs)
     instructions: list[str] = []
-    for paragraph in story.paragraphs:
+    for paragraph in paragraphs:
         instructions.extend(
             str(value).strip() for value in paragraph._p.xpath(".//w:instrText/text()")
         )
         instructions.extend(
             str(value).strip() for value in paragraph._p.xpath(".//w:fldSimple/@w:instr")
         )
-    return {"text": text, "instructions": instructions, "linked_to_previous": bool(story.is_linked_to_previous)}
+    return {"text": text, "instructions": instructions, "linked_to_previous": linked}
 
 
 def _active_variants(doc: Any, section: Any, spec: Mapping[str, Any]) -> dict[str, bool]:
-    settings = doc.settings.element
-    even_odd = settings.find(qn("w:evenAndOddHeaders")) is not None
     page = spec.get("page") if isinstance(spec.get("page"), Mapping) else {}
-    desired_first = page.get("different_first_page") if isinstance(page, Mapping) else None
-    desired_even = page.get("different_odd_even") if isinstance(page, Mapping) else None
-    return {
-        "default": True,
-        "first": bool(section.different_first_page_header_footer if desired_first is None else desired_first),
-        "even": bool(even_odd if desired_even is None else desired_even),
-    }
+    return active_story_variants(doc, section, page)
 
 
 def _source_anchor(paragraph: Any, paragraph_index: int) -> dict[str, Any]:

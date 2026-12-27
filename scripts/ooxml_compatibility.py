@@ -19,6 +19,9 @@ from typing import Any
 
 from lxml import etree
 
+from section_property_order import inspect_section_order
+from settings_property_order import settings_order_issues
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 REL = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -160,6 +163,8 @@ def audit_docx(docx: Path, *, required_fields: tuple[str, ...] = ()) -> dict[str
         raw_lower = members[part].lower()
         wps_elements = []
         for element in root.iter():
+            if not isinstance(element.tag, str):  # Comments and processing instructions have no QName.
+                continue
             namespace = etree.QName(element).namespace or ""
             if any(marker in namespace.lower() for marker in WPS_MARKERS):
                 wps_elements.append(root.getroottree().getpath(element))
@@ -226,6 +231,14 @@ def audit_docx(docx: Path, *, required_fields: tuple[str, ...] = ()) -> dict[str
         findings.append(_finding("referenced_font_undeclared", "fonts",
                                  "Referenced font is absent from the font table.", font=font))
 
+    settings = parsed.get("word/settings.xml")
+    if settings is not None:
+        for issue in settings_order_issues(settings):
+            code = issue.pop("code")
+            findings.append(_finding(code, "page_setup",
+                                     "Document setting is ambiguous or in an invalid position.",
+                                     part="word/settings.xml", **issue))
+
     document = parsed.get("word/document.xml")
     if document is not None:
         sections = document.xpath("//w:sectPr", namespaces=NS)
@@ -233,6 +246,12 @@ def audit_docx(docx: Path, *, required_fields: tuple[str, ...] = ()) -> dict[str
             findings.append(_finding("section_properties_missing", "page_setup",
                                      "No section properties were found."))
         for index, section in enumerate(sections):
+            _, order_issue = inspect_section_order(section)
+            if order_issue:
+                code = order_issue.pop("code")
+                findings.append(_finding(code, "page_setup",
+                                         "Section properties have an ambiguous or invalid child sequence.",
+                                         section=index, **order_issue))
             sizes = section.xpath("./w:pgSz", namespaces=NS)
             margins = section.xpath("./w:pgMar", namespaces=NS)
             item = {"index": index, "page_size": dict(sizes[0].attrib) if sizes else None,

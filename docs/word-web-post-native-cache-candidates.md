@@ -1,0 +1,651 @@
+# Bounded post-native cache candidates (not native refresh or release evidence)
+
+The section-local header generation candidate does not give Word Web a new
+field evaluator. If a real re-open shows an old STYLEREF cached title after
+a body heading edit, or a native automatic TOC rebuild gives displayed
+folios that disagree with independently observed target footers, record the
+native failure and keep the native release HOLD. Do not change the school's
+logical folio numbering, freeze a dynamic field, guess page offsets, or
+turn a manually repaired cache into a claimed native whole-refresh PASS.
+
+The following two separately staged operations preserve the document's
+dynamic field structure within tightly bounded scopes. They are fallback
+candidate preparation steps requiring a separate decision to use that
+workflow, not automatic replacement of the only manuscript. Neither
+establishes native provenance, full Word/WPS equivalence, or release readiness.
+
+## A. Existing section-local dynamic chapter cache after a later title edit
+
+Use only when the document already has independently owned section-local
+STYLEREF fields, the exact saved source is available, the body start section
+is independently established, and each stale chapter section was observed.
+Do not call this on the unsplit body of an earlier document.
+
+    python scripts/word_web_section_header_cache_refresh.py SOURCE.docx CANDIDATE.docx \
+      --source-sha256 <exact-source-sha> --body-start-section <one-based> \
+      --expected-stale-section <one-based> [--expected-stale-section <one-based> ...]
+
+Supply stale section indices in ascending order, once each. For school-bound
+preparation also pass `--format-spec ACCEPTED-SPEC.json
+--format-spec-sha256 <exact-spec-sha>`; the same section plan must validate the
+source and output. Without this pair the receipt marks diagnostic-only scope.
+
+The candidate requires a terminal body range with multiple existing next-page
+sections, each beginning with exactly one direct paragraph of the same
+resolved chapter style. It requires one unlocked supported dynamic default
+header per section and an existing explicitly referenced active PAGE footer.
+Active even headers are either preserved static institutional text or
+distinct dynamic headers with identical resolved field semantics. Front
+matter, active first-page body variants, shared header ownership, mixed
+format cache runs, uncertain style inheritance/heading identities, odd/even
+forced starts, logical-number restarts in later body sections, and mismatched
+observed stale section sets are protected boundaries. Unsupported cases
+hold rather than altering their structure.
+
+Only the existing stale cached result strings may change. The XML change
+is independently reversed to verify every other control, field instruction,
+formatting node and paragraph. The original DOCX body including its TOC,
+styles, sections, page numbering, footers, relationships, static headers,
+and every other package member remain byte-identical. The output never
+overwrites an existing path.
+
+A real native title edit that leaves an old cached header is **still a failed
+native live-update test**. This command creates a proposed cache preparation
+for the exact saved title state. It can need repeating after subsequent title
+edits. Check the candidate itself on all affected native pages and continuation
+pages after saving/reopening, with independent native acceptance as required.
+
+## B. Post-automatic-TOC-refresh cache or split-link candidate
+
+This operation is even narrower and is not enabled merely by observing the
+wrong numbers in a Word Web screenshot. It requires:
+
+1. The exact frozen DOCX from the failed native whole-table refresh, saved and
+   reopened, and its SHA-256.
+2. The exact independently exported native PDF from that same document
+   version, and its SHA-256. A local LibreOffice PDF, screenshots alone, a
+   manually transcribed physical/printed offset, or an old version is not
+   native PDF evidence.
+3. A separately supplied page-map observation manifest, with its own SHA,
+   containing every exact source anchor, heading, old cached folio, target
+   physical page and actual visible printed footer, plus the editor,
+   object/session reference and independent observer/export binding.
+
+The checked observation manifest has exactly these keys:
+
+    {
+      "protocol": "post_native_toc_page_map_binding_v1",
+      "source_docx_sha256": "<exact>",
+      "pdf_sha256": "<exact>",
+      "evidence_class": "native_pdf",
+      "app": "word_web",
+      "object_ref": "<exact private saved/reopened object and version reference>",
+      "action": "entire_table",
+      "saved_reopened": true,
+      "independently_observed": true,
+      "reviewer_id": "<independent review identity>",
+      "producer_id": "<different source/export operator identity>",
+      "rows": [
+        {
+          "anchor": "<exact existing current TOC bookmark>",
+          "heading": "<exact target source heading>",
+          "old_folio": "<bound wrong rendered cache>",
+          "physical_page": 1,
+          "printed_footer": "<observed actual printed folio>"
+        }
+      ]
+    }
+
+This is an illustrative schema, not an observation receipt. Do not invent,
+reuse or supply a claimed native object/identity on a synthetic test. Because
+local code cannot authenticate the human or editor identity, even a checked
+manifest never becomes a native release receipt. The script independently
+matches the supplied page map to the actual bound PDF: a source-bound
+directory interior, one printed same-line cached row, one unique visible
+target heading outside that directory, its exact section/page geometry, and
+a uniquely visible footer of the source-bound PAGE format. It checks all rows,
+ordering and coverage. A broken or missing old directory link cannot provide
+the target mapping; this operation reads actual target title and printed
+footer ink instead. A duplicate or ambiguous style identity is a hold under
+the existing strict source parser.
+
+A native-normalized representation may have all result rows unstyled and one
+TOC-styled paragraph containing only the unique outer complex TOC end control.
+The bounded parser accepts this exact terminator identity, never an arbitrary
+empty or visible TOC-styled paragraph outside the field. Every preceding result
+row must be an adjacent direct body paragraph with an exact nested HYPERLINK
+and PAGEREF to the same unique actual structural heading; no mixed controls,
+ambiguous styles or stale title changes are accepted. This is a read-only
+source recognition correction, not a page-number fix. The special shape can
+be considered for `cache_only` only after all independent native evidence
+requirements are satisfied; `split_hyperlinks` must still hold if its output
+no longer satisfies the strict terminator-specific nested field representation.
+
+    python scripts/post_native_toc_candidate.py SOURCE.docx NATIVE.pdf MAP.json CANDIDATE.docx \
+      --source-sha256 <exact> --pdf-sha256 <exact> --receipt-sha256 <exact> \
+      --mode split_hyperlinks
+
+`cache_only` preserves the entire nested field representation and changes
+only the exact independently validated incorrect cached PAGEREF text.
+`split_hyperlinks` additionally replaces the supported native-generated
+per-row nested HYPERLINK wrapper with two explicit internal hyperlink
+wrappers: one carrying the unchanged title runs, and one carrying the full
+PAGEREF instruction/control/result runs. They share the exact existing
+unique bookmark; tab and dot leader placement are preserved. The outer
+automatic TOC instruction and every PAGEREF instruction remain dynamic.
+The current candidate does not support arbitrary manual directories,
+multiple TOC fields, unknown field structures, dirty/locked fields, unbound
+style or bookmark identity, or ambiguous target rendering. It refuses to
+repair when no evidenced folio mismatch exists.
+
+The separate `--synthetic-fixture` flag is only for isolated fixtures
+explicitly labeled `evidence_class=synthetic_fixture`,
+`app=synthetic_fixture`, `saved_reopened=false`,
+`independently_observed=false`; it cannot substitute a synthetic receipt
+in the native route. No genuine native proof is generated by these tests.
+
+After a candidate is created, bind its new exact DOCX and actual new native
+output, verify every visible folio and both title/numeric links, and rerun
+the existing full native release gate. Another whole-TOC refresh may replace
+the repaired result. A repair candidate must not be presented as an
+automatic refresh fix or used to bypass the school or native gate. If the
+required independent PDF or exact map is unavailable, do not generate this
+candidate or infer numbers from known physical pages.
+
+Both commands return nonzero HOLD with no new output on unsupported or
+unverified scope. Even a successful candidate-generation exit is
+`candidate_requires_native_review`, not a native PASS.
+
+## C. Read-only saved-cache observations, without a native PDF
+
+`python scripts/native_source_cache_diagnostic.py SOURCE.docx` reports the exact
+saved active STYLEREF cache, the resolved field operand, and an independently
+read source first-heading candidate when its direct style matches the field.
+It distinguishes exact known field error strings from a different saved
+cache, a matching cache or an unbound source heading. A matching cache is not
+proof of native display, pagination or live field refresh; the diagnostic
+always reports native_verified=false and submission_ready=false. It does not
+change any DOCX, protection setting, source style, native gate or required PDF
+proof. It cannot fix a native evaluator that overwrites a cache or resolves a
+field differently. Keep WPS/Word native acceptance separate from this source
+observation.
+
+### Mapped title checks
+
+If a chapter opens under an earlier name, preserve the saved DOCX, its print
+and the newly opened view separately. A plain-text content control can load
+its value from a Custom XML part. The visible run and the cached header can
+agree while that part still contains the previous name. See Microsoft's
+[WordprocessingML binding](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.databinding)
+and [Office 2013 binding](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.office2013.word.databinding)
+descriptions.
+
+Run `python scripts/native_source_cache_diagnostic.py SOURCE.docx`. For a
+directly matched chapter style, inspect the row's `mapping` and
+`classification`. An exact mapping records digests for the part, binding
+and plain value. A mismatch reports `mapped_text_value_mismatch`, leaves
+the heading candidate unresolved and preserves the observed header cache.
+The report omits the stored text. Its exit code indicates whether the
+diagnostic ran. Check the observations before using them.
+
+The mechanical STYLEREF and TOC checks use the original package. They
+resolve an explicit store ID through the document and item relationships,
+then compare each measured inline plain-text control with its selected XML
+element, including spaces and case. Supported paths have absolute named
+element steps with optional positive numeric positions and either no
+namespace or one explicit prefix. A step without a position must identify
+a single element. Ambiguous relationships, unsupported bindings or paths,
+and mapped field results hold the affected check. Unbound TOC galleries
+and ordinary bookmarks retain their existing checks. An unresolved optional
+body paragraph still counts when looking for a source-order contradiction.
+It cannot establish the chapter for a continuation page. The report lists
+such observed paragraphs separately under `unresolved_body_mappings`.
+
+For the TOC, examine `strict_source_issue` in the saved-cache comparison.
+Both cache preparation modes stop on unresolved mapped targets, even when
+the current PDF shows the expected text. They leave the source untouched.
+Never unlink the control, rewrite the store, guess a replacement element
+or flatten the field to clear a hold. Keep print, saved cache, live title
+change and independent native reopen as separate observations. Exact
+serialized values alone establish none of the editor behaviors.
+
+## D. Existing independent REF bookmark headers (diagnostic-only candidate)
+
+Do not replace STYLEREF with REF as a presumed fix. An isolated native WPS
+experiment showed an existing REF field can retain its old heading after a
+bookmark-internal heading edit, whole-TOC update, save, F9 and reopen. The
+new operation is restricted to files already using an independent single
+REF header per body section. It does not add sections or fields, rewrite
+bookmarks, remove protection markup, update the TOC, or modify the school
+format/acceptance requirements.
+
+    python scripts/bookmark_ref_header_cache.py diagnose SOURCE.docx \
+      --binding 3:StableChapterA --binding 4:StableChapterB
+    python scripts/bookmark_ref_header_cache.py prepare SOURCE.docx NEW.docx \
+      --source-sha256 EXACT_SHA --expected-stale 4 \
+      --binding 3:StableChapterA --binding 4:StableChapterB
+
+Supply exact existing stable names for every terminal body section and the
+exact observed stale section set. The named reference must enclose the entire
+unique direct section-first Heading 1 title, with a single heading of that
+style in the section, and one independent default header/explicit PAGE footer;
+only exact bare REF instructions are supported. Case aliases, cross-section
+or partial ranges, shared headers, additional heading matches, odd/even or
+first-page variants, uncertain numbering, locks/dirty fields, macros,
+signatures, and any protection markup hold. The diagnostic can read protected
+sources but preparation refuses them. Cache-only XML changes are inverted to
+verify field controls and all formatting unchanged, and every other package
+member is byte-identical. The candidate never overwrites an existing file.
+A new native render/review is required; neither candidate generation nor
+persisting the cache after a save/refresh proves live update or release.
+
+## E. Anonymous stable-bookmark header controls
+
+Use only in a separate authorized compatibility test. Never change an
+institutional STYLEREF requirement based on an application-specific result.
+Start from an unprotected copy with independently owned default headers,
+a single direct chapter heading per terminal body section, a valid PAGE
+footer and correct existing caches. Specify every target section in order.
+
+    python scripts/bookmark_ref_header_cache.py bind SOURCE.docx BOUND.docx \
+      --source-sha256 SOURCE-SHA --binding 3:StableChapterA --binding 4:StableChapterB
+
+The bind mode surrounds whole heading runs with additional named bookmarks
+and changes only the corresponding header instructions. It allocates unused
+IDs by default. Optional `--first-id` selects the first ID for exact replay.
+The original TOC targets, footer bytes, styles, settings and pagination must
+survive review. The prepare mode recalculates only the exact specified stale
+results on another copy. It refuses to write through document protection,
+tracked revisions, unresolved bookmarks or unsafe field results. Hidden
+defaults, cell revisions and heading characters outside the supported plain
+text runs also block the write. The
+read-only diagnosis can report a saved cache even when editing is forbidden.
+A header that stays stale after renaming the chapter fails live update,
+including when an explicit recalculation later displays the correct text.
+
+## F. Saved TOC comparison
+
+    python scripts/native_toc_cache_diagnostic.py BEFORE.docx AFTER.docx \
+      --before-sha256 BEFORE-SHA --after-sha256 AFTER-SHA
+
+Use the separately downloaded bytes for each observed revision. The diagnostic
+compares explicit section properties and page numbering, linked header/footer
+parts, settings and compatibility mode, nested HYPERLINK and PAGEREF field
+instructions, saved text and bookmark targets. It can observe a control
+without an automatic TOC followed by a file containing one. It does not
+identify a command from bytes. A renamed or reused automatic bookmark may
+leave rows unmatched. Duplicate same-section heading texts and internal
+space changes also leave targets unmatched. Story digests identify saved ZIP
+member bytes. Nested conditional fields are excluded from standalone controls.
+Inspect any strict-source issue separately. Duplicate
+TOC styles remain subject to the full existing gate.
+
+Add `--section-stories` when a save rewrites relationships or changes a
+header or footer. The report resolves the document and settings parts before
+checking each section's default, first-page and even-page definitions. Each
+kind and variant has its own chain. A reference can be `direct`, `inherited`
+from its last declaring section, or `absent`. An explicit part with zero
+text characters can interrupt that chain. It may contain drawings or other
+material. The `enabled` flag describes the section and document switches.
+A stored first-page definition may be disabled in one section and inherited
+in a later section that enables it.
+
+Review `comparison.section_stories.changed_slots` alongside the two
+`section_stories.sections` lists. Equal section counts allow an ordinal
+comparison only. Different counts leave the list null. A change to a part
+name or a relationship ID can preserve the exact bytes. A target swap can
+change the selected part while the section XML stays identical. Every
+referenced part keeps its own raw hash and local relationships-file hash.
+These hashes do not follow dependencies or evaluate fields.
+
+The auxiliary markup digest uses exclusive XML canonicalization with
+comments after omitting just `w14:paraId` and `w14:textId` on `w:p`.
+A separate count and hash retain those values by paragraph position.
+The text digest joins all stored `w:t` nodes, including hidden text.
+Instruction and cache digests cover the reported PAGE, REF and STYLEREF
+fields in diagnostic order. Equal digests cannot establish visual identity,
+actual page selection, printed page numbers or a live chapter update.
+An unresolved settings relation or conflicting variant switch holds this
+optional comparison. Omitting the option preserves the original report.
+
+Add `--title-context` to inventory literal directory titles independently of
+style-name resolution. This optional view adds `literal_directory_titles` to
+each observed package and `literal_title_counts` to the comparison. It covers
+plain paragraphs directly in the body or in a single block content control,
+outside complex fields. It excludes mixed run markup, nested containers and
+table cells. The recorded section, XML path, position relative to a TOC and
+shared content control describe the saved text. They do not establish
+visibility, host authorship or the title a school wants to keep. The default
+comparison stays unchanged.
+
+A manual heading may coexist with an application's built-in heading inside
+a TOC control. On one anonymous WPS insertion the saved file contained both
+`CONTENTS` and `Table of Contents`, along with two paragraph styles named
+`toc 1` after normalization. The strict style ambiguity can mask a separate
+unbound title. The title inventory does not choose a style or edit the file.
+Check both conditions on anonymous controls before interpreting a native
+result. Do not remove a required heading from a school document.
+
+Keep the same-revision native print PDF, actual physical page, printed footer,
+title-click result and numeric-glyph click result in independent observations.
+A correct nested target, a cached PAGE result, a local PDF link and a working
+standalone number each leave an automatic TOC number click unverified.
+
+## G. Optional PDF observations
+
+Compare two saved DOCX revisions first. Save a PDF of the AFTER revision and,
+where possible, download another DOCX immediately after producing that PDF.
+Keep the original files private. Record the actual editor action separately.
+Run once per PDF. Record print and export as separate operations even if both
+show the same page numbers.
+
+    python scripts/native_toc_cache_diagnostic.py BEFORE.docx AFTER.docx \
+      --before-sha256 BEFORE-SHA --after-sha256 AFTER-SHA \
+      --after-pdf AFTER.pdf --after-pdf-sha256 PDF-SHA \
+      --pdf-origin print --post-pdf-docx POST-PRINT.docx --title-context
+
+The PDF path and its SHA-256 must be supplied together. `--pdf-origin` is
+an operator label (`print`, `export`, or the default `unspecified`). Omit
+`--post-pdf-docx` if a separate download is unavailable. With the option,
+the second file must be a distinct regular file whose bytes hash to AFTER.
+A changed or missing requested copy holds the diagnostic. Even identical
+downloads cannot establish the online revision or who produced the PDF.
+Without the new options the earlier comparison and output are unchanged.
+
+The optional `after.pdf_observations` result contains PDF points measured
+from the upper left, 1-based physical pages and 1-based glyph indices.
+
+- `pages` lists sizes and sections with matching dimensions. A PDF may have
+  different paper from the source document. Size agreement alone cannot
+  assign a section to a page. `directory_titles` counts literal title lines
+  and indicates when another line shares a text block with a title.
+- Each `rows` item is tied to a saved anchor. `candidate_count` counts
+  single-line matches to its exact NFC title with a separated folio. A
+  repeated saved title or multiple possible lines leave the row unresolved.
+  Internal title spaces and Roman numeral case remain significant. Multiple
+  lines, other text orientations and unsupported forms require review.
+- `row.label` records extraction. `label_trace` summarizes the corresponding
+  nonblank glyphs, without emitting unrelated text. A leader dot can overlap
+  the folio. A failed ink check leaves the label comparisons null. Check
+  `issues` for ink, document size, title, destination or value discrepancies.
+- `annotations` gives the PDF rectangles, internal targets and the glyph
+  centers they contain. A whole-folio center, an individual glyph center
+  and the midpoint of a word containing leaders can differ. The tool never
+  opens an action or emits an external link target.
+- A body-heading candidate requires an unambiguous, matching source row and
+  target, compatible page dimensions and a single matching body line. A
+  footer candidate requires a single folio word and an independent ink
+  check inside the declared bottom margin. The three comparisons among
+  extracted label, saved cache and footer are separate. Null means unknown.
+  There is no page-offset inference or fallback to a saved PAGE result.
+- Unsupported, encrypted, repaired, cropped or rotated PDF inputs hold.
+  A diagnostic run that finds anomalies can still return
+  `diagnostic_only` with exit code 0. Inspect each issue. All native and
+  release flags stay false. Keep the original strict PDF and host checks.
+
+In one anonymous WPS web control the text extractor combined the directory
+heading and the first row into one block. In a separate saved layout, the
+first two printed folios were extracted together with dot leaders. The
+number-only annotations covered their glyph centers while excluding the
+midpoints of those words. The original strict audit held both layouts.
+The underlying editor also gave different outcomes for neighboring points
+on the same number. PDF evidence cannot verify a live editor click.
+
+## H. Per-chapter STYLEREF control
+
+Use this diagnostic only for an authorized anonymous DOCX before its first
+automatic TOC insertion. It changes paragraph style identity. Keep school
+templates, manuscripts, release inputs and the first saved failure untouched.
+The caller must explicitly confirm the anonymous scope and supply the exact
+source SHA-256 plus one new style name per terminal body section.
+
+```bash
+python scripts/chapter_styleref_candidate.py anonymous.docx new-probe.docx \
+  --anonymous-control --source-sha256 "$SOURCE_SHA256" \
+  --binding 3:ChapterThreeStyle --binding 4:ChapterFourStyle
+```
+
+Use fresh ASCII identifiers starting with a letter, up to 40 characters.
+The remaining characters may be letters, digits and underscores. Require at
+least two consecutive terminal sections beginning with a single, plain,
+unnumbered Heading 1 paragraph each. Earlier front-matter headings keep
+their original style. The first body section needs an explicit positive
+decimal start. Later sections must continue without restarts. Each chapter
+needs a private default header with an unlocked, switch-free Heading 1
+STYLEREF and an exact, current title cache, plus a default PAGE footer.
+Protection, revisions, shared headers, parity layouts, active automatic
+field updates, ambiguous styles, unrelated fields and unsupported body
+structures hold. The command never uploads a file or edits an input.
+
+The candidate adds derived paragraph styles with outline level zero,
+rebinds just those chapter paragraphs and changes the corresponding
+STYLEREF operands. It reopens the output, checks field and page contracts,
+and reverses the permitted XML edits in memory. The receipt hashes each
+source title. Keep the full source and candidate hashes with the record.
+Exit zero means the new diagnostic copy was written for native review.
+
+For each editor observe four outcomes separately after a body-only change
+in each direction. Record the live header before refreshing anything, the
+saved DOCX caches, the editor after closing and reopening the same object,
+and the corresponding print PDF. Compare a fresh TOC insertion and a later
+entire-table rebuild with the original three headings, actual page footers
+and both title and number click destinations. Recheck any school-specific
+style selectors, numbering, hierarchy and field behavior on separately
+authorized inputs. A correct saved cache or correct PDF cannot establish
+immediate updates in an open editor. All native and release flags stay false.
+
+## I. Independent page inventory for a print or export
+
+A host can print a Letter document on A4 paper. Keep the source-size
+mismatch and the original native verdict. To review the actual PDF,
+measure two horizontal lines in that particular rendering. The first
+must separate the running header from the body and the second must
+separate the body from the bottom text. Measure y downwards in PDF
+points from the top edge. Use the following option only if both lines
+are meaningful throughout the PDF.
+
+    python scripts/native_toc_cache_diagnostic.py BEFORE.docx AFTER.docx \
+      --before-sha256 "$BEFORE_SHA" --after-sha256 "$AFTER_SHA" \
+      --after-pdf PRINT.pdf --after-pdf-sha256 "$PDF_SHA" \
+      --pdf-origin print --post-pdf-docx POST-PRINT.docx \
+      --pdf-body-y-pt "$MEASURED_TOP" "$MEASURED_BOTTOM"
+
+This mode requires a saved nested automatic TOC, an explicit print or
+export origin and a separate post-PDF download with the same bytes as
+AFTER. The post-PDF file must be distinct from both supplied DOCX files,
+including on disk. Matching bytes cannot establish who produced those
+files, when the downloads happened, or what was clicked. Record that
+evidence separately.
+
+Read `after.pdf_observations.page_inventory.pages` in physical order.
+`target_lines` matches the exact saved bookmark target text and
+`entry_lines` matches the saved table title followed by a separator
+and a printed label. The one-based `source_rows` arrays preserve
+duplicate candidates. Every match is reported in its measured band,
+including a repeated running header and any line crossing a boundary.
+`lower_band.candidate` is populated only for one isolated and
+observable number or Roman numeral. Inspect the actual PDF for every
+ambiguity. The separately reported lower-band text is never bound to
+a table row or substituted for a missing strict footer.
+
+Entry geometry records PDF rectangles and the centers of non-space
+title glyphs and folio glyphs. The one-based hit indices preserve
+partial overlaps, simultaneous links and conflicts. Keep any ink issue
+with the observation. Check real editor clicks separately, including
+both the center of each token and the individual digits. A PDF action
+cannot verify a browser click. The optional inventory leaves the
+original comparison fields and all native acceptance checks unchanged.
+
+## J. Compare ordinary numeral links and a native automatic directory
+
+Use this read-only diagnostic when a title works in an editor but the
+number beside it behaves differently. Work on anonymous controls. Keep the
+first automatic TOC untouched. Use a separate comparison document with
+the same headings, text and numbering, but ordinary links in its rows.
+Do not replace a required TOC with ordinary links.
+
+For each document obtain a saved DOCX, a PDF from the same output path
+and a second independent DOCX download immediately after that PDF. Pin
+the first DOCX and the PDF with SHA-256. Keep all six files separate.
+Compare Print against Print or export against export. The two body
+boundaries must be measured in points from the top of the page for both
+PDFs. Run different paper paths separately. For example, after setting
+the file and measurement variables for a pair of prints, run
+
+```sh
+python scripts/folio_link_control.py \
+  --automatic "$TOC_DOCX" "$TOC_SHA" "$TOC_PRINT" "$TOC_PRINT_SHA" "$TOC_AGAIN" \
+  --control "$LINK_DOCX" "$LINK_SHA" "$LINK_PRINT" "$LINK_PRINT_SHA" "$LINK_AGAIN" \
+  --origin print --body-y-pt "$MEASURED_TOP" "$MEASURED_BOTTOM"
+```
+
+The first document must provide a fully attributed nested automatic TOC.
+The control uses two separate links with a literal tab. Its title uses
+an internal HYPERLINK field. Its number uses a second internal HYPERLINK,
+a PAGEREF with a hyperlink switch, or an internal `w:hyperlink` anchor.
+Both point to the same unique full-heading bookmark. A unique, empty
+`_GoBack` pair immediately after a row is recorded as a return mark.
+Unrelated links without a tab are counted separately. A stray title or
+numeric cache cannot silently fall into that group. Mapped control text,
+extra visible row content, external number links and ambiguous bookmarks
+are outside this diagnostic.
+
+Match by the exact title, saved folio, source section and target section.
+Keep the order and numbering declarations identical. Bookmark names can
+differ between the two documents. Inspect the following row fields.
+
+- `same_extracted_geometry` compares the ordered page sizes, physical
+  entry page and boxes of every non-space title and number glyph. The
+  largest discrepancy for each group is in `max_box_delta_pt`.
+- `same_measured_type` compares the PDF span font, size, flags, color
+  and alpha. `different_properties` lists the differences. Dot leader
+  fonts are separate. Matching span properties cannot establish exact
+  rendering, decoration, visibility or editor placement. Keep every
+  `ink_issue` and inspect the original PDF.
+- `title_hits` and `folio_hits` list PDF actions at individual glyph
+  centers. The corresponding `*_center_hits` refer to the whole label.
+  Repeated destinations represent separate overlapping annotations.
+  Empty arrays indicate no observed action at that point. The script
+  neither opens a URI nor prints its address.
+- `pages` preserves every matching heading line and lower-band candidate.
+  These observations never assign a footer to a row. The control retains
+  its own `strict_source_issue`, including an unresolved TOC scope when
+  it only has a literal directory title. The original automatic TOC
+  diagnostic continues to require a saved TOC for its inventory.
+
+Exit zero means the observations are available. Exit two means the
+pair was not interpretable. Neither result verifies an editor action,
+print provenance, a refresh or release. In the actual editor, record the
+viewport, zoom, font, title and number rectangles, starting caret and
+visible heading after each action. Reset the start position before each
+Ctrl-click. Distinguish a whole-number center, each digit center, an
+explicit error, a stationary caret and an interrupted attempt. Keep
+physical pages, printed footers, PDF actions and editor clicks separate.
+Never translate PDF points to editor pixels.
+
+## K. Section property order
+
+Run the static audit on each saved input and on the generated copy. Keep
+separate paths for both reports.
+
+    python scripts/ooxml_compatibility.py INPUT.docx --out INPUT-audit.json
+    python scripts/ooxml_compatibility.py OUTPUT.docx --out OUTPUT-audit.json
+
+Review the zero-based section index, the actual and expected known child
+order, and any duplicate or unresolved property. A nonzero result can have
+other causes. Retain all findings. The command only inspects the package.
+A successful static check carries no native or submission approval.
+
+The [ECMA-376 Part 4 transitional schema](https://ecma-international.org/publications-and-standards/standards/ecma-376/)
+defines the sequence in `wml.xsd` under `CT_SectPr`. Header and footer
+references come first and keep their relative order. Numbering settings
+belong after line numbering and before columns and the document grid.
+Section-level notes precede page setup. Within footnote properties, the
+number format comes before the starting number and restart rule.
+
+The SectionPlan executor orders the existing direct children on output.
+This step moves the original nodes. It keeps their attributes, section
+breaks, page-number restarts, header and footer targets, and revision
+subtrees intact. The compatibility builder checks any protected paragraph
+after reordering and before writing. Ambiguous duplicates, conditional
+section properties and moves across an unknown extension stop the write.
+The order check covers known transitional section children only.
+
+Keep the original DOCX for every controlled native trial. On an anonymous
+copy, isolate an order change from changes to compatibility mode, page-number
+format, restart values or cover visibility. Confirm all remaining ZIP members
+and section attributes independently. Record initial insertion, save and
+reopen, whole-table refresh, native print and actual title and number clicks
+separately. A corrected sequence alone cannot explain a renderer's behavior.
+
+## L. Document settings and field requests
+
+Read the input and output audit together with `word/settings.xml`. The
+[ECMA-376 Part 4 transitional schema](https://ecma-international.org/publications-and-standards/standards/ecma-376/)
+defines the child sequence of `CT_Settings`. Check these settings separately
+from the section declarations in `word/document.xml`.
+
+- `evenAndOddHeaders` comes before the drawing grid. An explicit request to
+  enable separate odd and even pages must also change an existing disabled
+  switch. Keep the input setting intact when the format rule is silent.
+- `updateFields` comes before `hdrShapeDefaults`, `footnotePr`, `endnotePr`
+  and `compat`. A request applies at the document level. Use the existing
+  scoped refresh workflow when a global request is outside the approved
+  operation. Dirty fields and a correctly placed switch prove no field
+  recalculation, layout, click or page number.
+- The converter writes document footnote settings before language and
+  revision identifiers. The settings and each section have separate note
+  declarations. Keep separator references and startup values intact.
+
+The static audit reports the managed property and its conflicting sibling
+using zero-based positions. Check duplicate, nested and invalid switch
+findings before attempting a repair. A write that requires crossing a
+foreign extension or a conditional definition stops. A compatibility
+copy can move an existing setting with its original value. This step
+creates no setting. Review `transformations.settings_properties_reordered`
+and keep the original file and both audits. This scoped check does not
+validate the complete settings part against an XSD.
+
+When comparing output from different converter versions, retain each raw
+hash. Test the intended property moves separately and compare the exact
+remaining XML, saved references and source edition. Never assume that an
+ordering fix explains an editor-specific numbering or refresh discrepancy.
+
+## M. Verify first and even pages
+
+First check whether the template authorizes changing a switch. Without a
+rule, preserve the existing value, including an explicit `0`, `false` or
+`off`. A missing element disables that option. An element without `w:val`,
+or with `1`, `true` or `on`, enables it. Keep the stored first and even
+parts available when they are inactive. Review duplicate, nested or malformed
+switches, protection and shared inactive targets before editing content.
+
+To verify an actual print, identify the beginning of **each section** from
+the same revision. Record the physical PDF page, section index, page within
+that section, printed footer, expected header slot, visible header and
+the source of the observation. Leave the page within its section unresolved
+if the boundary is ambiguous, including a section change within a page.
+
+Apply the [Microsoft odd/even rule](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.evenandoddheaders)
+with an independent count starting at one in every section. On its first
+page, [a separate first page](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.titlepage)
+takes precedence. That page still counts. The printed number and physical
+page number do not control the count.
+
+| Section page | Example footer | Odd/even on | Both options on | Both options off |
+| --- | --- | --- | --- | --- |
+| 1 | 10 | default | first | default |
+| 2 | 11 | even | even | default |
+| 3 | 12 | default | default | default |
+
+These are expected slots. Confirm the heading visible in the editor and
+the header in its Print PDF separately. An enabled slot can be inherited
+or empty. Never fill in a missing observation from a cached field. Keep
+the editor, revision hashes, print source and explicit recalculation history
+with the observation. A successful structure check leaves native acceptance
+open.
+
+For a one-variable comparison, keep the settings bytes fixed while changing
+section order. In a separate pair, keep the main document bytes fixed while
+changing settings order. Report any archive member that also changed and
+avoid assigning a cause when the comparison changes both parts.

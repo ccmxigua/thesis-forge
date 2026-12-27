@@ -176,6 +176,26 @@ def bound_external_standard_record(work, cfg, manifest):
     return config_record
 
 
+def projection_inputs(work, cfg, manifest):
+    """Carry original CSL, bibliography and any metadata, never a temporary projection."""
+    if "article_number_authority" not in manifest and "tex_overlay" not in cfg:
+        return []
+    from article_number_projection import bound_sources, requested
+    overlay = cfg.get("tex_overlay")
+    authority = manifest.get("article_number_authority")
+    if not authority and (not overlay or not requested(overlay["path"])):
+        return []
+    check(overlay and requested(overlay["path"]) and authority, "projection_authority_missing")
+    record = manifest["conversion_manifest"]
+    path = Path(work) / "source-conversion" / "conversion-manifest.json"
+    check(str(path) == record["path"] and not path.is_symlink() and file_digest(path) == record["sha256"],
+          "projection_manifest_changed")
+    sources = bound_sources(strict_json_read(path), authority=authority, inputs=manifest["inputs"],
+                            expected_docx=path.with_name("source.docx"))
+    check(sources["input_config"] == {k: overlay[k] for k in ("path", "sha256")}, "projection_overlay_changed")
+    return [src["path"] for src in sources.values()]
+
+
 def check_bindings(plan, ledger, files):
     root=Path(plan['root']); work=root/plan['work']; campaign=root/plan['campaign']
     cfg=strict_json_read(work/'current-session.json'); manifest=strict_json_read(work/'pipeline-manifest.json')
@@ -204,6 +224,9 @@ def check_bindings(plan, ledger, files):
             src=Path(cfg[optional]['path'])
             check(src.is_absolute() and src.is_relative_to(root) and str(src.relative_to(root)) in files
                   and file_digest(src)==cfg[optional]['sha256'],'unbound_optional_input')
+    for dependency in projection_inputs(work, cfg, manifest):
+        path = case_member(dependency, root)
+        check(str(path.relative_to(root)) in files, 'unbound_bibliography_projection_input')
     runtime=root/plan['runtime']
     check(file_digest(runtime)==plan['runtime_sha256'],'repair_archive_sha_mismatch')
     with ZipFile(runtime) as z:
@@ -381,6 +404,7 @@ def make_plan(case_root,store,campaign,work_dir,runtime_archive,campaign_id,run_
     bound_external_standard_record(work,cfg,manifest)
     inputs=[cfg['requirements'],cfg['input']]
     inputs.extend(cfg[key]['path'] for key in ('style_template','source_evidence','tex_overlay','external_standard_evidence') if key in cfg)
+    inputs.extend(projection_inputs(work, cfg, manifest))
     selection=set(names)
     for value in [*inputs,*include]:
         path=case_member(value,root)

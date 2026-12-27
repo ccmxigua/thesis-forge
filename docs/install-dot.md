@@ -1,10 +1,27 @@
 # Portable skill and installation
 
 The runtime bundle is independent of the engineering checkout. It contains the
-ordinary DOCX/TEX packet workflow and its scripts, schemas, filters and static
-resources. It does not include user inputs, generated runs, credentials, test
-fixtures or the multi-school benchmark. Development-only benchmark builders
-remain in the source repository, not the runtime package.
+ordinary DOCX/TeX packet workflow, selected synthetic checks, scripts,
+schemas, filters and static resources. The standalone artifact validator
+uses the exact reader `redteam/extract_docx.py`. Other files from that
+directory are excluded. Included checks build temporary anonymous inputs.
+User inputs, generated runs, credentials, historical case data and
+development-only benchmark builders remain outside the runtime package.
+
+## Check a relocated copy
+
+The optional test pins in `requirements-test.txt` and the bundled
+`pytest.ini` support checking the included synthetic cases from the package
+root. Use a separate test environment. Run the discovery check and the included
+tests on a scratch copy.
+
+```sh
+python -B -m pytest -q -p no:cacheprovider --collect-only tests
+python -B -m pytest -q -p no:cacheprovider tests
+```
+
+The packaged checks cover a subset of the engineering suite. They do
+not authorize installation, native acceptance or a release.
 
 ## Prepare the runtime
 
@@ -24,6 +41,13 @@ and Poppler are optional native rendering capabilities. The package does not
 install OS applications or supply fonts. WPS, image viewing and independent
 internal tasks require actual tools exposed by the current host. A tool path
 is not proof that a document has passed visual acceptance.
+
+For the optional 2025 journal-identifier workflow, use `--request tex`
+for external CSL JSON. Use `--request article_bibtex` for BibTeX databases
+and `--request article_xdata` for the bounded BibLaTeX inheritance case.
+The latter two requests check native BibTeX. The inheritance request also
+checks Biber. The tested diagnostic used BibTeX 0.99d and Biber 2.24.
+Other conversions do not depend on these optional executables.
 
 ## Recover an existing startup checkpoint
 

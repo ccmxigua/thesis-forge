@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from page_field_ops import FORMAT_TO_SWITCH, VARIANTS, finding, inspect_docx
+from settings_property_order import story_override
 
 SUPPORTED_FORMATS = {"none", "roman", "roman_upper", "decimal"}
 
@@ -22,6 +23,10 @@ class SectionPlanError(ValueError):
 
 def _coerce_evidence(docx: str | Path | Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(docx, Mapping):
+        for section in docx.get("sections", []):
+            for key in ("titlePg", "evenAndOdd"):
+                if key in section and type(section[key]) is not bool:
+                    raise SectionPlanError(f"story_activation_not_boolean: {key}")
         return dict(docx)
     return inspect_docx(docx)
 
@@ -261,8 +266,16 @@ def compile_section_plan(format_spec: Mapping[str, Any], docx: str | Path | Mapp
                 location=f"page.page_number.{zone}_format", expected=sorted(SUPPORTED_FORMATS), actual=value,
             ))
 
-    desired_first = bool(page.get("different_first_page", False)) if "different_first_page" in page else None
-    desired_even = bool(page.get("different_odd_even", False)) if "different_odd_even" in page else None
+    def requested(key):
+        try:
+            return story_override(page, key)
+        except ValueError as exc:
+            findings.append(finding(str(exc), "Header/footer activation must be Boolean.",
+                                    location=f"page.{key}", expected="boolean", actual=page[key]))
+            return None
+
+    desired_first = requested("different_first_page")
+    desired_even = requested("different_odd_even")
     front_start = _positive_start(rule.get("front_matter_start", 1), "page.page_number.front_matter_start", findings)
     body_value = _positive_start(rule.get("body_start", 1), "page.page_number.body_start", findings)
 

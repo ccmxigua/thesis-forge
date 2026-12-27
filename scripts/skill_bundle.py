@@ -13,7 +13,9 @@ import zipfile
 from semantic_contract import strict_json_loads
 
 DIRECTORIES = {'assets', 'tests', 'scripts', 'schema', 'resources', 'filters', 'csl', 'agents', 'prompts', 'template_profiles', 'docs', 'references'}
-TOP_FILES = {'SKILL.md', 'README.md', 'convert.sh', 'reference.docx', 'requirements-runtime.txt', 'skill-package.json', 'Makefile', 'pytest.ini', 'requirements-test.txt'}
+# Imported at runtime by validate_artifact. Never admit the adjacent analysis outputs.
+EXACT_FILES = {'SKILL.md', 'README.md', 'convert.sh', 'reference.docx', 'requirements-runtime.txt',
+               'skill-package.json', 'Makefile', 'pytest.ini', 'requirements-test.txt', 'redteam/extract_docx.py'}
 MANIFEST = 'bundle-manifest.json'
 # Exact UI-only normalization observed after the supported ChatGPT install.
 # This is deliberately not an ignore list or an assertion of platform origin.
@@ -32,7 +34,7 @@ def _relative(value: str) -> str:
     path = PurePosixPath(value)
     if path.is_absolute() or not path.parts or any(p in ('.', '..') or p.startswith('.') for p in path.parts):
         raise ValueError(f'unsafe bundle path: {value}')
-    if path.as_posix() != value or (path.parts[0] not in DIRECTORIES and value not in TOP_FILES):
+    if path.as_posix() != value or (path.parts[0] not in DIRECTORIES and value not in EXACT_FILES):
         raise ValueError(f'non-runtime include: {value}')
     return value
 

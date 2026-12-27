@@ -132,7 +132,15 @@ def verify_overlay_binding(record: dict, manifest: dict) -> None:
     path=Path(conversion['path'])
     if sha256_file(path)!=conversion['sha256']:
         raise ValueError('conversion manifest changed')
-    consumed=strict_json_read(path)['sources']['input_config']
+    payload=strict_json_read(path)
+    consumed=payload['sources']['input_config']
+    from article_number_projection import bound_sources, requested
+    sources=bound_sources(payload, authority=manifest.get('article_number_authority'), inputs=manifest['inputs'],
+                          expected_docx=path.with_name('source.docx'))
+    if sources and any(manifest['intermediate_docx'][k] != payload['artifact'][k] for k in ('path','sha256')):
+        raise ValueError('article projection does not bind the saved intermediate')
+    if bool(sources)!=requested(Path(record['path'])):
+        raise ValueError('article number projection missing or unexpected')
     if consumed!={key:record[key] for key in ('path','sha256')}:
         raise ValueError('converter did not consume the pinned TeX overlay')
 

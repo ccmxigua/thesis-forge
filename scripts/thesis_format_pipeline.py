@@ -3318,6 +3318,16 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
     tex_overlay_record = file_record(args.tex_overlay) if args.tex_overlay else None
     expected_overlay = ({key: tex_overlay_record[key] for key in ("path", "sha256")}
                         if tex_overlay_record is not None else None)
+    article_authority = None
+    if tex_overlay_record is not None:
+        from article_number_projection import school_authority
+        try:
+            template_for_edition = (args.style_template or
+                                    (official_template_from_profile(args.template_profile)
+                                     if args.template_profile else None))
+            article_authority = school_authority(args.tex_overlay, requirements_source, template_for_edition)
+        except (ValueError, OSError, KeyError) as exc:
+            p.error(str(exc))
     output_path = args.output.resolve()
     if paths_alias((requirements_source, source_input, output_path)):
         p.error("requirements, source input, and output DOCX must be filesystem-distinct paths")
@@ -3457,6 +3467,8 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
     # instead of leaving an untracked invocation.
     if tex_overlay_record is not None:
         manifest["inputs"]["tex_overlay"] = tex_overlay_record
+    if article_authority is not None:
+        manifest["article_number_authority"] = article_authority
     write_json(manifest_path, manifest)
 
     effective_input = source_input
@@ -3503,7 +3515,11 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
             convert_cmd.extend(args.pandoc_arg)
             result = run_step("latex_to_docx", convert_cmd, steps, env={**os.environ, "PYTHON": sys.executable})
             if result.returncode or not effective_input.exists():
-                manifest.update(status="failed", reason="LaTeX to DOCX conversion failed")
+                reason = "LaTeX to DOCX conversion failed"
+                if article_authority is not None:
+                    from article_number_projection import conversion_failure_reason
+                    reason = conversion_failure_reason(result.stderr)
+                manifest.update(status="failed", reason=reason)
                 write_json(manifest_path, manifest); print(json.dumps(manifest, ensure_ascii=False)); return result.returncode or 2
             if conversion_path.is_file():
                 manifest["conversion_manifest"] = file_record(conversion_path)
@@ -3521,6 +3537,15 @@ def _main(argv: list[str], *, current_session_preflight: bool = False) -> int:
                 manifest.update(status="failed", reason="conversion did not consume the pinned TeX overlay")
                 write_json(manifest_path, manifest)
                 print(json.dumps(manifest, ensure_ascii=False))
+                return 2
+        if conversion_path.is_file():
+            from article_number_projection import bound_sources
+            try:
+                bound_sources(read_json(conversion_path), authority=article_authority,
+                              expected_docx=effective_input)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                manifest.update(status="failed", reason=f"bibliography projection unbound: {exc}")
+                write_json(manifest_path, manifest)
                 return 2
         manifest["intermediate_docx"] = file_record(effective_input)
 

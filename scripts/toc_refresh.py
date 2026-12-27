@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from settings_property_order import apply_settings, plan_settings
 
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 MC = '{http://schemas.openxmlformats.org/markup-compatibility/2006}'
@@ -390,6 +391,20 @@ def request_toc_refresh(doc, *, apply=True, request_document_update=True):
     if report['findings']:
         report['status'] = 'unhandled_preserved'
         return report
+    # Validate the requested global write before marking even the first field dirty.
+    if selected and apply and request_document_update:
+        settings = doc.settings.element
+        setting = settings.find(W+'updateFields')
+        if setting is None:
+            setting = OxmlElement('w:updateFields')
+        try:
+            ordered = plan_settings(settings, {setting.tag: setting})
+        except ValueError as exc:
+            report['status'] = 'unhandled_preserved'
+            report['findings'].append({'code': str(exc)})
+            return report
+        apply_settings(settings, ordered)
+        setting.set(qn('w:val'), 'true')
     for frame in selected:
         if apply:
             frame['begin'].set(qn('w:dirty'), 'true')
@@ -399,12 +414,6 @@ def request_toc_refresh(doc, *, apply=True, request_document_update=True):
             'previous_cached_text':''.join(frame['cached_text']),
             'status':'requires_native_update_and_verification'})
     if selected:
-        if apply and request_document_update:
-            setting = doc.settings.element.find(W+'updateFields')
-            if setting is None:
-                setting = OxmlElement('w:updateFields')
-                doc.settings.element.append(setting)
-            setting.set(qn('w:val'), 'true')
         if apply:
             report['refresh_flags_written'] = True
         report['document_wide_update_requested'] = bool(apply and request_document_update)

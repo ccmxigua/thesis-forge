@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Extract normalized thesis semantics from LaTeX before preamble removal.
 
-The output is valid Pandoc JSON metadata as well as an auditable semantic
-contract.  Legacy aliases are normalized once here; downstream stages consume
+The main output is the auditable semantic record. The optional Pandoc view
+omits generated paths. Legacy aliases are normalized once here. Later stages consume
 ``cn_title``/``en_title`` or the explicit ``title_zh``/``title_en`` fields.
 """
 from __future__ import annotations
@@ -714,12 +714,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--encoding", default="utf-8")
+    parser.add_argument("--pandoc-view-out", type=Path,
+                        help="Also write a render-only view without generated paths to a new file.")
     parser.add_argument("--schema", type=Path, default=ROOT / "schema" / "semantic-metadata.schema.json")
     parser.add_argument("--thesis-profile-out", "--profile-out", dest="profile_out", type=Path)
     parser.add_argument("--profile-schema", type=Path, default=ROOT / "schema" / "thesis-profile.schema.json")
     parser.add_argument("--tex-overlay", type=Path, help="TeX layout overlay pinned by the converter")
     parser.add_argument("--tex-overlay-sha256", help="required exact SHA-256 of the consumed overlay")
     args = parser.parse_args(argv)
+    if args.pandoc_view_out:
+        view = args.pandoc_view_out
+        outputs = {p.resolve() for p in (args.output, args.profile_out) if p}
+        if view.exists() or view.is_symlink() or view.resolve() in outputs:
+            parser.error("--pandoc-view-out requires a new, separate file")
     if (args.tex_overlay is None) != (args.tex_overlay_sha256 is None):
         parser.error("--tex-overlay and --tex-overlay-sha256 must be supplied together")
     try:
@@ -743,6 +750,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile_out:
         args.profile_out.parent.mkdir(parents=True, exist_ok=True)
         args.profile_out.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.pandoc_view_out:
+        # Source attribution belongs to the full validated record and profile.
+        # Values adopted from a verified overlay are already present at top level.
+        render = {k: v for k, v in result.items() if k not in {"source_document", "tex_overlay_metadata"}}
+        args.pandoc_view_out.parent.mkdir(parents=True, exist_ok=True)
+        with args.pandoc_view_out.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(render, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"output": str(args.output), "profile_output": str(args.profile_out) if args.profile_out else None,
                       "metadata_status": profile["metadata_status"],
                       "pending_fields": profile["pending_fields"],

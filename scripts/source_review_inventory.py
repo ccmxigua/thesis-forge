@@ -89,7 +89,12 @@ def inventory(*,source_root, conversion_manifest, expected_manifest_sha256, sour
         or graph[0]['sha256']!=source_tex_sha256):
         raise ValueError('root TeX is not the conversion graph root')
     for row in graph:append(row,'file')
-    for key in ('bibliography','csl'):
+    keys = ['bibliography', 'csl']
+    if 'article_number_projection' in m:
+        from article_number_projection import verify_conversion
+        verify_conversion(m, expected_docx=intermediate_path, approved_root=root)
+        keys.extend(['input_config', 'metadata'])
+    for key in keys:
         if m['sources'].get(key):append(m['sources'][key],'file')
     media=set()
     for row in approved_media: media.add(append(row,'image'))

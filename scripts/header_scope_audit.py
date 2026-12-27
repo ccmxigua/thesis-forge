@@ -16,6 +16,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 from header_scope import compile_header_scope_plan
+from settings_property_order import StoryActivationError, even_pages_active, first_page_active
 
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -126,6 +127,21 @@ def audit_scoped_headers(source_docx: str | Path, output_docx: str | Path,
     """
     source = Path(source_docx)
     output = Path(output_docx)
+    try:
+        return _audit_scoped_headers(source, output, spec, format_spec_path)
+    except StoryActivationError as exc:
+        return {
+            "schema_version": "1.0", "valid": False, "scoped": True,
+            "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest() if output.is_file() else None,
+            "sections_checked": 0, "sections": [],
+            "findings": [{"code": "header_scope_activation_unresolved", "severity": "error",
+                          "message": "Header activation cannot be resolved from the source and output.",
+                          "evidence": {"reason": str(exc)}}],
+        }
+
+
+def _audit_scoped_headers(source, output, spec, format_spec_path):
     plan = compile_header_scope_plan(source, spec, format_spec_path)
     findings = list(plan.get("findings", []))
     if not plan.get("scoped"):
@@ -167,7 +183,7 @@ def audit_scoped_headers(source_docx: str | Path, output_docx: str | Path,
                              "message": "The number of serialized sectPr elements differs from the source-anchored plan.",
                              "evidence": {"expected": len(plan.get("sections", [])), "actual": len(sectprs)}})
         settings = etree.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
-        output_even_odd = bool(settings is not None and settings.find("w:evenAndOddHeaders", namespaces=NS) is not None)
+        output_even_odd = even_pages_active(settings)
         expected_text_by_part: dict[str, list[dict[str, Any]]] = {}
         effective_parts: dict[str, str | None] = {"default": None, "first": None, "even": None}
         section_evidence: list[dict[str, Any]] = []
@@ -219,7 +235,7 @@ def audit_scoped_headers(source_docx: str | Path, output_docx: str | Path,
                                      "evidence": {"other_sections": matching_other_sections, "anchor": anchor}})
 
             sectpr = sectprs[index - 1]
-            title_pg = sectpr.find("w:titlePg", namespaces=NS) is not None
+            title_pg = first_page_active(sectpr)
             expected_variants = expected_section.get("variants", {})
             expected_active = {
                 "default": True,

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from lxml import etree
+from settings_property_order import even_pages_active, first_page_active
 from pipeline_finding import evidence as finding_evidence
 from pipeline_finding import finding as pipeline_finding
 
@@ -312,7 +313,7 @@ def inspect_docx(docx_path: str | Path, *, archive: zipfile.ZipFile | None = Non
             raise ValueError("unsupported WordprocessingML namespace")
         styles = etree.fromstring(zf.read("word/styles.xml")) if "word/styles.xml" in names else None
         settings = etree.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
-        even_and_odd = bool(settings is not None and settings.find("w:evenAndOddHeaders", namespaces=NS) is not None)
+        even_and_odd = even_pages_active(settings)
         rels = _relationship_map(zf, "word/document.xml")
         heading_ids = _style_heading_ids(styles)
         toc_ids = _style_toc_ids(styles)
@@ -336,7 +337,7 @@ def inspect_docx(docx_path: str | Path, *, archive: zipfile.ZipFile | None = Non
                     "start": int(start_raw) if start_raw and start_raw.isdigit() else start_raw,
                     "restart": start_raw is not None,
                 },
-                "titlePg": sectpr.find("w:titlePg", namespaces=NS) is not None,
+                "titlePg": first_page_active(sectpr),
                 "evenAndOdd": even_and_odd,
                 "stories": {kind: {} for kind in STORY_KINDS},
             }

@@ -21,18 +21,22 @@ from lxml import etree
 
 from native_toc_folio_gate import (
     Unresolved, need, flag, section_map, page_geometry_matches, observable_text_region,
-    text_of, compact, W, R, BLOCKED,
+    text_of, compact, W, R, BLOCKED, verify_mapped_text,
 )
+from mapped_text_source import MappedTextSource, has_binding
 from uno_toc_evidence import _text_matches
 from native_toc_refresh_audit import ancestor
 from toc_refresh import collect_field_ranges, flatten_fields
 
 
-def source_plain_text(p):
+def source_plain_text(p, *, mapped=None, evidence=None):
     need(p.getparent().tag==W+"body" and not any(
         n.tag in BLOCKED or n.tag in {W+x for x in ("fldSimple","fldChar","instrText","drawing","pict","object","sym","br",
                                                     "numPr","vanish","webHidden","specVanish","altChunk")}
         for n in p.iter()),"styleref_source_paragraph_unsupported")
+    checks = verify_mapped_text(mapped or MappedTextSource(None), p)
+    if checks and evidence is not None:
+        evidence["mapping"] = {"status": "exact", "checks": checks}
     title=text_of(p).strip()
     need(title,"styleref_source_title_missing")
     return title
@@ -67,6 +71,7 @@ def header_identity(root,styles):
     raw="".join(node.text or "" for node in root.iter(W+"instrText"))
     need(not (malformed and re.search(r"(?:^|\s)STYLEREF\b",raw,re.I)),"styleref_field_structure_unresolved")
     if not contains:return None
+    need(not has_binding(root), "mapped_field_result_unresolved")
     need(not malformed and len(simple)+len(frames)==1,"styleref_field_structure_unresolved")
     if simple:
         field=simple[0];instruction=field.get(W+"instr","");inside=set(field.iter())
@@ -153,8 +158,15 @@ def section_header_contracts(doc,parts,scan=None):
     return result
 
 
-def source_bindings(doc,contracts):
+def source_bindings(doc,contracts,*,package=None):
     section_by_node=section_map(doc)
+    mapped = MappedTextSource(package)
+
+    def measured_text(p):
+        evidence = {}
+        evidence["title"] = source_plain_text(p, mapped=mapped, evidence=evidence)
+        return evidence
+
     styles={style.style_id:style for style in doc.styles}
     style_ids={c["dynamic"]["style_id"] for c in contracts if c["dynamic"]}
     # Inherited style selection and auto numbering need additional proof.
@@ -183,7 +195,7 @@ def source_bindings(doc,contracts):
         need(not flag(p.find(W+"pPr/"+W+"pageBreakBefore"))
              and not any(flag(styles[x].element.find(W+"pPr/"+W+"pageBreakBefore")) for x in style_chain(sid)),
              "styleref_section_anchor_pagebreak_unresolved")
-        anchors.append({"section_index":index,"source_xpath":p.getroottree().getpath(p),"title":source_plain_text(p),
+        anchors.append({"section_index":index,"source_xpath":p.getroottree().getpath(p),**measured_text(p),
                         "source_body_index":source_order[p]})
     for p in doc._element.body.iter(W+"p"):
         node=p.find(W+"pPr/"+W+"pStyle")
@@ -198,7 +210,7 @@ def source_bindings(doc,contracts):
         need(not any(n.tag in {W+x for x in ("vanish","webHidden","specVanish")} for x in chain for n in styles[x].element.iter()),
              "styleref_hidden_style_unresolved")
         candidates.append({"section_index":section_by_node[p],"style_id":sid,
-                           "source_xpath":p.getroottree().getpath(p),"title":source_plain_text(p),
+                           "source_xpath":p.getroottree().getpath(p),**measured_text(p),
                            "source_body_index":source_order[p]})
     need(len({compact(x["title"]) for x in candidates})==len(candidates),"styleref_duplicate_source_title")
     # A unique match in PDF text cannot distinguish a selected-style title
@@ -215,9 +227,18 @@ def source_bindings(doc,contracts):
     for p in direct:
         locator=p.getroottree().getpath(p)
         if locator in excluded or counts[compact(text_of(p))]!=1:continue
-        try:title=source_plain_text(p)
-        except Unresolved:continue
-        body_candidates.append({"section_index":section_by_node[p],"source_xpath":locator,"title":title,
+        try:
+            evidence = measured_text(p)
+        except Unresolved as exc:
+            if not str(exc).startswith("mapped_text_"):
+                continue
+            # Retain the previously observable text for negative order checks.
+            # It cannot supply positive proof for a continuation page.
+            literal = text_of(p).strip()
+            if not literal:
+                continue
+            evidence = {"title": literal, "mapping": {"status": "hold", "issue": str(exc)}}
+        body_candidates.append({"section_index":section_by_node[p],"source_xpath":locator,**evidence,
                                 "source_body_index":source_order[p]})
     return anchors,candidates,body_candidates
 
@@ -315,7 +336,7 @@ def audit_styleref_headers(docx:Path,pdf:Path,*,require_dynamic=False,require_he
                                           "identity_scope":"unique_builtin_heading1_no_custom_equivalence",
                                           "actual_style_ids":actual}
             need(actual==[heading1[0].style_id],"styleref_required_style_mismatch")
-        anchors,candidates,body_candidates=source_bindings(doc,contracts)
+        anchors,candidates,body_candidates=source_bindings(doc,contracts,package=raw_docx)
         with fitz.open(stream=raw_pdf,filetype="pdf") as document:
             need(len(document)>0,"styleref_pdf_empty")
             for item in anchors+candidates:
@@ -364,7 +385,13 @@ def audit_styleref_headers(docx:Path,pdf:Path,*,require_dynamic=False,require_he
             body_order=[(x["physical_page"],x["body_rect"][1]) for x in sorted_body]
             need(body_order==sorted(set(body_order)) and all(mapping[x["physical_page"]]==x["section_index"] for x in sorted_body),
                  "styleref_body_evidence_order_or_section_unresolved")
-            out["independent_body_page_anchors"]=sorted_body
+            def trusted(item):
+                return item.get("mapping", {}).get("status") != "hold"
+
+            rejected = [item for item in sorted_body if not trusted(item)]
+            if rejected:
+                out["unresolved_body_mappings"] = rejected
+            out["independent_body_page_anchors"] = [item for item in sorted_body if trusted(item)]
             for number,index in mapping.items():
                 contract=contracts[index]; identity=contract["dynamic"]
                 row={"physical_page":number,"section_index":index}
@@ -378,6 +405,7 @@ def audit_styleref_headers(docx:Path,pdf:Path,*,require_dynamic=False,require_he
                     on_page=[x for x in style_sequence if x["physical_page"]==number]
                     local=body_evidence.get(number,[])
                     need(not any(x["section_index"]!=index for x in local),"styleref_page_section_evidence_conflict")
+                    local = [item for item in local if trusted(item)]
                     if on_page:
                         need(all(a["body_rect"][3]<=b["body_rect"][1] for a,b in zip(on_page,on_page[1:])),
                              "styleref_same_page_order_unresolved")

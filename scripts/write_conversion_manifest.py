@@ -40,6 +40,43 @@ def digest_or_none(value: str | None) -> str | None:
     return sha256(path) if path.is_file() else None
 
 
+def publish_projection(data, staged, output, manifest):
+    """Publish verified output without replacing older files or a racing writer."""
+    import shutil
+
+    def publish(path, source):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".verified-", delete=False) as tmp:
+            temp_path = Path(tmp.name)
+            try:
+                if isinstance(source, bytes):
+                    tmp.write(source)
+                else:
+                    with source.open("rb") as inp:
+                        shutil.copyfileobj(inp, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                if not isinstance(source, bytes) and sha256(temp_path) != data["artifact"]["sha256"]:
+                    raise ValueError("changed staged conversion")
+                os.link(temp_path, path)
+                return os.fstat(tmp.fileno())
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+    if output.resolve() == manifest.resolve():
+        raise ValueError("output and manifest must be separate")
+    data["artifact"]["path"] = str(output.resolve())
+    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    stamp = publish(output, staged)
+    try:
+        publish(manifest, payload)
+    except (OSError, ValueError):
+        # The only removable artifact is the exact inode just created here.
+        if output.exists() and os.path.samestat(output.lstat(), stamp):
+            output.unlink()
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
@@ -50,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--dependencies', type=Path)
     parser.add_argument('--bibliography', type=Path)
     parser.add_argument('--csl', type=Path)
+    parser.add_argument('--article-number-projection', type=Path)
+    parser.add_argument('--publish-projected-docx', type=Path)
     parser.add_argument('--pandoc', type=Path, required=True)
     parser.add_argument('--python', type=Path, required=True)
     args = parser.parse_args(argv)
@@ -78,11 +117,24 @@ def main(argv: list[str] | None = None) -> int:
             'sha256': sha256(args.output.resolve()),
         },
     }
+    if bool(args.article_number_projection) != bool(args.publish_projected_docx):
+        parser.error("projected conversion must stage the document and manifest together")
     if args.dependencies is not None:
         try:
             data['source_dependencies'] = strict_json_read(args.dependencies)
         except (OSError, ValueError) as exc:
             raise ValueError(f'cannot read source dependency manifest: {exc}') from exc
+
+    if args.article_number_projection:
+        from article_number_projection import attach_projection
+        try:
+            attach_projection(data, args.article_number_projection)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"projected output verification failed: {exc}")
+    if args.publish_projected_docx:
+        publish_projection(data, args.output, args.publish_projected_docx, args.manifest)
+        print(str(args.manifest.resolve()))
+        return 0
 
     manifest = args.manifest.resolve()
     manifest.parent.mkdir(parents=True, exist_ok=True)

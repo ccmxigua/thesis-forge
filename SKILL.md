@@ -82,6 +82,16 @@ report the missing capability rather than claim universal execution.
    `--external-standard-evidence` with the actual school template; see
    [reviewed external standard evidence](docs/reviewed-external-standard-evidence.md).
    Do not assume that a national effective date changes school adoption or CSL.
+   For explicitly applicable GB/T 7714-2025 numeric rendering, follow the
+   [case overlay, original database and literal article identifier checks](docs/reviewed-external-standard-evidence.md#dated-article-identifiers-in-an-external-database).
+   Keep 2015 as the default. Refuse to guess missing issues or identifiers.
+   Check the saved journal locator before the URL and DOI. Repeated text in
+   a title, journal name or link cannot establish an identifier match.
+   In mixed databases keep thesis, report and patent numbers separate from
+   journal identifiers. Review competing patent and call numbers. Check any
+   recovered publication place against its saved reference and source evidence.
+   Keep source manifests private. Review user metadata and links separately
+   from the generated paths excluded by the DOCX converter.
    Before remote work proceeds, [protect the prepared run and its exact repair
    package on a separately retained private store](docs/durable-checkpoint.md).
    The normal generation command refuses an unprotected case. Do not treat a
@@ -209,6 +219,58 @@ export is not automatically evidence for the formal dual-native gate below.
 For native TOC updates, separate page-only refresh from full-table rebuild; use
 the read-only paired check in [TOC refresh boundaries](docs/toc-style-refresh-boundary.md)
 before reusing native exports. Do not infer footer pages or delete a nearby title.
+
+When comparing an automatic TOC number with a separate ordinary bookmark,
+use the [paired link diagnostic](docs/word-web-post-native-cache-candidates.md#j-compare-ordinary-numeral-links-and-a-native-automatic-directory).
+Check the label center and each digit in the editor separately from PDF actions.
+
+For [mapped headings](docs/word-web-post-native-cache-candidates.md#mapped-title-checks),
+compare the saved title with its own Custom XML value. A conflict holds the
+dependent page or header review even when a printout and cache agree.
+Keep the original file intact and obtain a fresh native reopen observation.
+
+For a confirmed Word Web shared STYLEREF cache defect, use the guarded
+[section-local dynamic header candidate](docs/word-web-header-candidate.md)
+on a separately staged, source-hash-bound DOCX and a validated body-start
+section. For school-bound preparation, pass the exact accepted format-spec
+and its SHA as well; the same SectionPlan must validate before and after.
+Explicit school page-break or start-parity authority that conflicts or cannot
+be bound to equivalent section semantics holds. It is a bounded
+compatibility preparation step, not automatic adoption
+or release; it preserves the original dynamic fields, front and parity policies,
+and footer numbering. Recompile the SectionPlan and redo native verification.
+The candidate does not repair TOC refresh or make a native gate pass.
+
+If a later title edit leaves the section-local cached header stale, or a
+native TOC whole-table refresh returns incorrect printed folios, preserve
+the failed native verdict. The [post-native cache candidates](docs/word-web-post-native-cache-candidates.md)
+are separate bounded preparation workflows only. The TOC fallback requires
+a separately bound exact native PDF and full independently observed row/folio
+map validated against the actual PDF; no screenshot-only or inferred offset
+substitution. Neither fallback supplies a native or release PASS.
+Use the [read-only saved TOC comparison](docs/word-web-post-native-cache-candidates.md#f-saved-toc-comparison)
+for separately hashed revisions. Use `--section-stories` to trace each
+header and footer to its declaring section and distinguish renumbered parts
+from changes in their saved content. Check [section property order](docs/word-web-post-native-cache-candidates.md#k-section-property-order)
+and [document settings](docs/word-web-post-native-cache-candidates.md#l-document-settings-and-field-requests)
+before diagnosing a numbering mismatch. For [first and even pages](docs/word-web-post-native-cache-candidates.md#m-verify-first-and-even-pages),
+count from the start of each section. Preserve explicit disabled settings.
+Record a document-wide field request separately from the observed refresh.
+Confirm the actual printed page separately. If the AFTER document has a corresponding PDF,
+use [PDF observations](docs/word-web-post-native-cache-candidates.md#g-optional-pdf-observations)
+to separate printed text, page geometry, and link rectangles. Keep print and
+export results separate. In the editor check the title, whole folio center,
+and individual characters. Preserve conflicting or indeterminate observations.
+If print and source page sizes differ, preserve the mismatch. Use a separate
+[page inventory](docs/word-web-post-native-cache-candidates.md#i-independent-page-inventory-for-a-print-or-export)
+with measured PDF bounds and a fresh post-print DOCX to review the actual
+paper layout. Never use those bounds to override a section contract.
+Use the stable REF binding experiment only on approved anonymous controls.
+An explicitly regenerated header cache leaves live title refresh unverified.
+For anonymous pre-TOC controls only, the [chapter STYLEREF experiment](docs/word-web-post-native-cache-candidates.md#h-per-chapter-styleref-control)
+uses distinct derived heading styles in a new copy. Record immediate editor,
+saved field cache, reopened editor and print observations separately. Keep
+school-bound styles and every native gate unchanged.
 
 For native acceptance, read `references/wps-native-acceptance.md` before any
 upload or edit. Import real observations with `native_acceptance.py record`.

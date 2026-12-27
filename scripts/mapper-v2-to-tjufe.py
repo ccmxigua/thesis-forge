@@ -139,8 +139,12 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('config', type=Path)
     parser.add_argument('output', nargs='?', type=Path)
+    parser.add_argument('--pandoc-view', action='store_true',
+                        help='Exclude the generated config path from Pandoc document metadata.')
     args = parser.parse_args(argv)
     mapped = map_config(load(args.config), str(args.config.resolve()))
+    if args.pandoc_view:
+        mapped.pop('tjufe_config_source')
     stream = sys.stdout if args.output is None else args.output.open('w', encoding='utf-8')
     try:
         yaml.safe_dump(mapped, stream, allow_unicode=True, default_flow_style=False, sort_keys=False, width=120)

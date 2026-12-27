@@ -21,6 +21,7 @@ from docx.text.paragraph import Paragraph
 from docx.opc.exceptions import PackageNotFoundError
 from lxml import etree
 
+from mapped_text_source import BINDINGS, MappedTextSource, MappingIssue, has_binding
 from native_toc_refresh_audit import HYPERLINK, PAGEREF, ancestor
 from toc_refresh import W, BLOCKED, collect_field_ranges, flatten_fields, toc_style_definitions, toc_style_kind
 from uno_toc_evidence import _inside, _text_matches, _level, render_key
@@ -33,6 +34,14 @@ class Unresolved(ValueError):
 def need(condition, code):
     if not condition:
         raise Unresolved(code)
+
+
+def verify_mapped_text(source, node):
+    """Preserve the common hold reason in all callers, including cache repair."""
+    try:
+        return source.verify(node)
+    except MappingIssue as exc:
+        raise Unresolved(str(exc)) from None
 
 
 def compact(text):
@@ -124,6 +133,7 @@ def section_contracts(doc):
 
 def footer_identity(root):
     """One PAGE field, no other visible footer content, source part attribution."""
+    need(not has_binding(root), "mapped_field_result_unresolved")
     simple=list(root.iter(W+"fldSimple"))
     roots,malformed=collect_field_ranges(SimpleNamespace(_element=SimpleNamespace(body=root)))
     frames=list(flatten_fields(roots))
@@ -197,9 +207,10 @@ def directory_title(p,definitions):
             (style is not None and toc_style_kind(style.get(W+"val"),definitions)=="heading"))
 
 
-def toc_boundary_scopes(doc,tocs,seq,sections,definitions):
+def toc_boundary_scopes(doc,tocs,seq,sections,definitions,*,mapped=None):
     """Require explicit adjacent source title and structural terminating anchor."""
     body=doc._element.body
+    mapped = mapped or MappedTextSource(None)
     paragraphs=list(body.iter(W+"p"))
     intervals=[(seq[toc["begin"]],seq[toc["end"]]) for toc in tocs
                if toc["end"] is not None]
@@ -220,8 +231,12 @@ def toc_boundary_scopes(doc,tocs,seq,sections,definitions):
              and ancestor(p,"tc") is None and ancestor(p,"txbxContent") is None
              and not any(n.tag in BLOCKED or n.tag in {W+x for x in ("fldChar","fldSimple","drawing","pict","object","br","tab","sym","numPr","vanish")}
                          for n in p.iter()),"toc_scope_boundary_source_unresolved")
-        return {"source_xpath":p.getroottree().getpath(p),"title":text_of(p).strip(),
-                "kind":kind,"section_index":sections[p]}
+        result = {"source_xpath":p.getroottree().getpath(p),"title":text_of(p).strip(),
+                  "kind":kind,"section_index":sections[p]}
+        checks = verify_mapped_text(mapped, p)
+        if checks:
+            result["mapped_text"] = checks
+        return result
     contracts_by_begin={}
     for i,toc in enumerate(tocs):
         need(toc["end"] is not None,"toc_scope_boundary_source_unresolved")
@@ -250,7 +265,7 @@ def toc_boundary_scopes(doc,tocs,seq,sections,definitions):
     return contracts_by_begin
 
 
-def source_rows(doc):
+def source_rows(doc, *, package=None):
     body = doc._element.body
     roots, malformed = collect_field_ranges(doc)
     frames = list(flatten_fields(roots))
@@ -267,6 +282,7 @@ def source_rows(doc):
     need(not malformed, "toc_field_structure_unresolved")
     sections=section_map(doc)
     contracts=section_contracts(doc)
+    mapped = MappedTextSource(package)
     for gallery in galleries:
         owner=ancestor(gallery,"sdt")
         need(owner is not None and sum(ancestor(toc["begin"],"sdt") is owner for toc in tocs)==1,
@@ -282,9 +298,27 @@ def source_rows(doc):
         possible=[(low,high) for low,high in intervals
                   if nodes and all(low<seq[node]<high for node in nodes)]
         return len(possible)==1 and (interval is None or possible[0]==interval)
+    # Word Web can normalize a complete TOC to unstyled result paragraphs
+    # and move its outer end into one otherwise empty, TOC-styled paragraph.
+    # This is an exact field-control identity, not an inferred visible row.
+    end_control_tocs=set()
     for styled_node in styled_nodes:
         paragraph=ancestor(styled_node,"p")
-        need(uniquely_bound_display(paragraph),"toc_styled_row_outside_field")
+        if uniquely_bound_display(paragraph):
+            continue
+        matching=[toc for toc in tocs if toc["end"] is not None and
+                  ancestor(toc["end"],"p") is paragraph]
+        need(paragraph is not None and paragraph.getparent() is body and len(matching)==1,
+             "toc_styled_row_outside_field")
+        toc=matching[0];end=toc["end"];run=end.getparent();ppr=styled_node.getparent()
+        need(toc["parent"] is None and toc["separator"] is not None and
+             not toc["unsafe"] and not toc["simple_fields"] and
+             list(paragraph)==[ppr,run] and ppr.tag==W+"pPr" and
+             list(ppr)==[styled_node] and run.tag==W+"r" and list(run)==[end] and
+             dict(end.attrib)=={W+"fldCharType":"end"} and not len(end) and
+             not (end.text or "").strip() and id(toc) not in end_control_tocs,
+             "toc_styled_row_outside_field")
+        end_control_tocs.add(id(toc))
     starts, ends = list(body.iter(W+"bookmarkStart")), list(body.iter(W+"bookmarkEnd"))
     row_scope_ids=[]
     rows = []
@@ -296,6 +330,12 @@ def source_rows(doc):
              and not toc["unsafe"] and not toc["simple_fields"]
              and sections[toc["begin"]]==sections[toc["end"]], "toc_scope_unresolved")
         low, high = seq[toc["separator"]], seq[toc["end"]]
+        # The field can begin inside a block whose binding precedes it.
+        # A mapped field result is outside the plain title subset.
+        begin = seq[toc["begin"]]
+        need(not has_binding(toc["begin"]) and not has_binding(toc["end"])
+             and not any(n.tag in BINDINGS and begin < pos < high for n, pos in seq.items()),
+             "mapped_field_result_unresolved")
         scoped = [node for node, pos in seq.items() if low < pos < high]
         need(not any(n.tag in BLOCKED or n.tag in (W+"drawing",W+"pict",W+"object",W+"sym")
                      for n in scoped), "toc_row_markup_unresolved")
@@ -316,6 +356,26 @@ def source_rows(doc):
             links = {n.get(W+"anchor") for n in nodes if n.tag == W+"hyperlink"}
             links.update(anchor_from(HYPERLINK,f) for f in nested if f["opcode"]=="HYPERLINK")
             page_refs = [f for f in nested if f["opcode"]=="PAGEREF"]
+            if id(toc) in end_control_tocs:
+                # With the exceptional outer end marker, no loose styled or
+                # manual row, alternative markup, or mixed field is accepted.
+                hyperlink_frames=[f for f in nested if f["opcode"]=="HYPERLINK"]
+                need(p.getparent() is body and p.find(W+"pPr/"+W+"pStyle") is None and
+                     len(hyperlink_frames)==len(page_refs)==1 and len(nested)==2 and
+                     all(n.tag in (W+"pPr",W+"r") for n in p) and
+                     all(n.getparent().tag==W+"r" and n.getparent().getparent() is p
+                         for n in nodes if n.tag==W+"t") and
+                     not any(n.tag==W+"hyperlink" for n in nodes),
+                     "toc_end_control_row_not_exact")
+                h=hyperlink_frames[0];ref=page_refs[0]
+                need(h["parent"] is toc and ref["parent"] is h and
+                     h["separator"] is not None and ref["separator"] is not None and
+                     all(seq[h["separator"]]<seq[n]<seq[h["end"]] for n in nodes
+                         if n.tag in (W+"t",W+"tab") and n.getparent().tag==W+"r" and
+                         (n.tag==W+"tab" or (n.text or "").strip())) and
+                     sum(n.tag==W+"tab" and n.getparent().tag==W+"r" for n in nodes)==1 and
+                     not any(n.tag in (W+"br",W+"sym",W+"ptab") for n in nodes),
+                     "toc_end_control_row_not_exact")
             refs = {anchor_from(PAGEREF,f) for f in page_refs}
             need(len(links)==1 and None not in links and (not refs or refs==links)
                  and len(page_refs)<=1, "toc_link_anchor_unresolved")
@@ -341,17 +401,29 @@ def source_rows(doc):
                  and not any(n.tag in BLOCKED or n.tag in (W+"fldSimple",W+"fldChar",W+"drawing",W+"pict") for n in target.iter())
                  and compact(title)==compact(text_of(target)) and compact(title),
                  "toc_bookmark_target_unresolved")
+            checks = verify_mapped_text(mapped, target)
+            if id(toc) in end_control_tocs:
+                level=_level(Paragraph(target,doc._body))
+                need(level is not None and 0<=level<=8,"toc_end_control_target_not_heading")
             row_scope_ids.append(id(toc))
             rows.append({"anchor":anchor, "title":text_of(target), "cached_folio":cached,
                          "source_row":p.getroottree().getpath(p),
                          "target_paragraph":target.getroottree().getpath(target),
                          "source_section_index":sections[p],"target_section_index":sections[target]})
+            if checks:
+                rows[-1]["target_mapped_text"] = checks
         need(len(rows)>initial_count, "toc_rows_missing")
+        if id(toc) in end_control_tocs:
+            visible_rows=[p for p in row_paras if display_nodes(p)]
+            terminator=ancestor(toc["end"],"p")
+            need(visible_rows and visible_rows[-1].getnext() is terminator and
+                 all(a.getnext() is b for a,b in zip(visible_rows,visible_rows[1:])),
+                 "toc_end_control_not_adjacent")
         need(consumed_frames == {id(f) for f in flatten_fields([toc]) if f is not toc},
              "toc_child_field_unattributed")
     need(rows and len({r["anchor"] for r in rows})==len(rows)
          and len({compact(r["title"]) for r in rows})==len(rows), "toc_rows_ambiguous")
-    scopes=toc_boundary_scopes(doc,tocs,seq,sections,definitions)
+    scopes=toc_boundary_scopes(doc,tocs,seq,sections,definitions,mapped=mapped)
     for row,scope_id in zip(rows,row_scope_ids): row["toc_scope"]=scopes[scope_id]
     return rows, contracts
 
@@ -600,7 +672,7 @@ def audit_toc_folios(docx: Path, pdf: Path):
                    and name!="word/document.xml"}
             parts={name:root for name,root in parts.items() if root.tag==W+"ftr"}
         doc=Document(BytesIO(raw_docx))
-        rows,contracts=source_rows(doc)
+        rows,contracts=source_rows(doc,package=raw_docx)
         if not rows:
             out["status"]="not_applicable_no_serialized_toc"
             return out

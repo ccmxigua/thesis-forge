@@ -15,8 +15,9 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for location in (ROOT, ROOT / "scripts"):
+    if str(location) not in sys.path:
+        sys.path.insert(0, str(location))
 from redteam.extract_docx import extract_docx  # noqa: E402
 from scripts.config_v2 import load_resolved_config  # noqa: E402
 from scripts.semantic_contract import strict_json_read  # noqa: E402
@@ -296,11 +297,25 @@ def validate(
             errors.append(f'invalid compatibility report: {exc}')
 
     manifest_data: dict[str, Any] | None = None
+    from article_number_projection import requested, verify_conversion
+    try:
+        project_articles = requested(config)
+    except (OSError, ValueError) as exc:
+        project_articles = False
+        errors.append(f'invalid projection config: {exc}')
+    if project_articles and run_manifest is None:
+        errors.append('article number projection requires its conversion manifest')
     if run_manifest is not None:
         try:
             manifest_data = strict_json_read(run_manifest)
             if not isinstance(manifest_data, dict):
                 raise ValueError('manifest must be a JSON object')
+            if project_articles != ('article_number_projection' in manifest_data):
+                raise ValueError('unexpected or missing article number projection')
+            if project_articles:
+                verified = verify_conversion(manifest_data, expected_docx=docx)
+                bibliography = bibliography or Path(verified['bibliography']['path'])
+                csl = csl or Path(verified['csl']['path'])
             artifact_hash = ((manifest_data.get('artifact') or {}).get('sha256'))
             if artifact_hash and artifact_hash != sha256(docx):
                 errors.append('run manifest artifact hash does not match DOCX')
@@ -325,7 +340,7 @@ def validate(
                 csl_hash = (((manifest_data.get('sources') or {}).get('csl') or {}).get('sha256'))
                 if csl_hash and csl_hash != sha256(csl):
                     errors.append('run manifest CSL hash does not match input')
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             errors.append(f'invalid conversion manifest: {exc}')
 
     return {

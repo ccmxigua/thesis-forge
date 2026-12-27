@@ -27,6 +27,9 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt
 
+from section_property_order import checked_section_order, insert_section_property, normalize_sections
+from settings_property_order import set_header_parity
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS = {"w": W, "r": R}
@@ -147,6 +150,7 @@ def add_simple_field(paragraph, instruction: str, fallback: str, size_pt: float)
 
 
 def set_page_number(section, fmt: str | None, start: int | None = None) -> None:
+    checked_section_order(section._sectPr)
     pg = section._sectPr.find(qn("w:pgNumType"))
     if fmt is None:
         if pg is not None:
@@ -154,7 +158,7 @@ def set_page_number(section, fmt: str | None, start: int | None = None) -> None:
         return
     if pg is None:
         pg = OxmlElement("w:pgNumType")
-        section._sectPr.append(pg)
+        insert_section_property(section._sectPr, pg)
     pg.set(qn("w:fmt"), fmt)
     if start is None:
         pg.attrib.pop(qn("w:start"), None)
@@ -163,10 +167,11 @@ def set_page_number(section, fmt: str | None, start: int | None = None) -> None:
 
 
 def set_section_type(section, value: str) -> None:
+    checked_section_order(section._sectPr)
     typ = section._sectPr.find(qn("w:type"))
     if typ is None:
         typ = OxmlElement("w:type")
-        section._sectPr.insert(0, typ)
+        insert_section_property(section._sectPr, typ)
     typ.set(qn("w:val"), value)
 
 
@@ -206,14 +211,7 @@ def configure_header(section, *, body: bool) -> None:
 
 
 def normalize_refs(doc: Document) -> None:
-    tags = {qn("w:headerReference"), qn("w:footerReference")}
-    for section in doc.sections:
-        sectpr = section._sectPr
-        refs = [node for node in list(sectpr) if node.tag in tags]
-        for node in refs:
-            sectpr.remove(node)
-        for i, node in enumerate(refs):
-            sectpr.insert(i, node)
+    normalize_sections(section._sectPr for section in doc.sections)
 
 
 def inspect_docx(path: Path) -> dict:
@@ -280,7 +278,7 @@ def rebuild(input_path: Path, output_path: Path, report_path: Path) -> None:
     if toc_section != 1 or body_section != 2:
         raise ValueError(f"unexpected section zoning: toc={toc_section + 1}, body={body_section + 1}")
 
-    doc.settings.odd_and_even_pages_header_footer = True
+    set_header_parity(doc.settings.element, True)
     for index, section in enumerate(doc.sections):
         section.different_first_page_header_footer = False
         if index == 0:

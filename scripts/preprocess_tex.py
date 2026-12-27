@@ -755,7 +755,7 @@ def merge_label_metadata(
     return merged
 
 
-def load_aux_labels(aux_path: Optional[Path]) -> Dict[str, LabelInfo]:
+def load_aux_labels(aux_path: Optional[Path], *, dependencies: Optional[List[dict]] = None) -> Dict[str, LabelInfo]:
     labels: Dict[str, LabelInfo] = {}
     if not aux_path:
         return labels
@@ -787,7 +787,11 @@ def load_aux_labels(aux_path: Optional[Path]) -> Dict[str, LabelInfo]:
             return
         active_aux.add(path)
         try:
-            lines = path.read_text(encoding='utf-8').splitlines()
+            data = path.read_bytes()
+            lines = data.decode('utf-8').splitlines()
+            if dependencies is not None:
+                dependencies.append({'path': str(path), 'sha256': hashlib.sha256(data).hexdigest(),
+                                     'encoding': 'utf-8', 'role': 'aux'})
         except (OSError, UnicodeDecodeError) as exc:
             raise ValueError(f'cannot read AUX file as UTF-8: {path}') from exc
         try:
@@ -1312,18 +1316,53 @@ def preserve_preamble_metadata(text: str) -> str:
     return ('\n'.join(preserved) + '\n\n' if preserved else '') + body
 
 
-def write_dependency_manifest(path: Path, dependencies: List[Path], encoding: str) -> None:
+def bind_tex_bibliography(text, main, projection):
+    """One literal database relative to the root TeX file, or an external-only declaration."""
+    from semantic_contract import strict_json_read
+
+    source = strict_json_read(projection)["sources"]["bibliography"]
+    starts = list(re.finditer(
+        r"\\(?:addbibresource|addglobalbib|addsectionbib|bibliography|nobibliography)(?![A-Za-z@])", text))
+    if not starts:
+        return text, None
+    declaration = re.compile(r"\\(addbibresource|bibliography)\s*\{([^{}\\,#%$&~\n\r]+)\}")
+    match = declaration.match(text, starts[0].start())
+    if len(starts) != 1 or not match:
+        raise ValueError("unsupported or multiple TeX bibliography declarations")
+    command, literal = match.groups()
+    path = Path(literal)
+    if not path.suffix and command == "bibliography":
+        path = path.with_suffix(".bib")
+    # A matching declaration is consumed here so citeproc gets the display
+    # database just once. Never read a conflicting or unspecified database.
+    if (literal != literal.strip() or path.suffix.lower() != ".bib"
+            or (main.parent / path).resolve() != Path(source["path"])):
+        raise ValueError("TeX bibliography declaration differs from approved database")
+    record = {"command": command, "literal": literal, "source": source}
+    return text[:match.start()] + text[match.end():], record
+
+
+def write_dependency_manifest(path: Path, dependencies: List[Path], encoding: str,
+                              auxiliaries: Optional[List[dict]] = None,
+                              declaration: Optional[dict] = None) -> None:
     """Persist the exact source files consumed by this preprocessing run."""
     entries = []
     for dependency in dependencies:
         digest = hashlib.sha256(dependency.read_bytes()).hexdigest()
         entries.append({'path': str(dependency.resolve()), 'sha256': digest, 'encoding': encoding})
+    for record in auxiliaries or []:
+        file = Path(record['path'])
+        if file in dependencies or hashlib.sha256(file.read_bytes()).hexdigest() != record['sha256']:
+            raise ValueError('ambiguous or changed AUX dependency')
+        entries.append(record)
     payload = {
         'schema_version': '1.0',
         'entrypoint': 'scripts/preprocess_tex.py',
         'encoding': encoding,
         'files': entries,
     }
+    if declaration is not None:
+        payload['bibliography_declaration'] = declaration
     path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f'.{path.name}-', suffix='.tmp', dir=str(path.parent))
@@ -1392,6 +1431,8 @@ def main() -> None:
     parser.add_argument('output')
     parser.add_argument('--aux', dest='aux', default=None)
     parser.add_argument('--encoding', default='utf-8', help='input encoding (default: utf-8)')
+    parser.add_argument('--external-article-numbers', type=Path,
+                        help='bind the TeX bibliography to the staged display projection')
     parser.add_argument('--dependency-manifest', type=Path,
                         help='write the exact input/include files and hashes consumed by this run')
     parser.add_argument(
@@ -1432,6 +1473,15 @@ def main() -> None:
         details = '; '.join(f'{label} at lines {",".join(map(str, lines))}'
                             for label, lines in sorted(duplicates.items()))
         parser.error(f'duplicate LaTeX labels are not allowed: {details}')
+    if args.external_article_numbers and (
+            not args.preserve_citations or re.search(r'\\(?:begin\s*\{thebibliography\}|bibitem\b)', text)):
+        parser.error('external article numbers cannot replace a manual bibliography')
+    declaration = None
+    if args.external_article_numbers:
+        try:
+            text, declaration = bind_tex_bibliography(text, input_path, args.external_article_numbers)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            parser.error(str(exc))
     standard_inline_numbers = inline_numbering_is_standard(text)
     source_labels = merge_label_metadata(
         infer_source_labels(text), infer_structural_source_labels(text)
@@ -1447,8 +1497,10 @@ def main() -> None:
     text = inject_generic_label_markers(text)
     text = normalize_theorem_environments(text)
 
+    auxiliary_files: List[dict] = []
     labels = merge_label_metadata(
-        load_aux_labels(aux_path), source_labels, reject_number_conflicts=aux_path is not None
+        load_aux_labels(aux_path, dependencies=auxiliary_files), source_labels,
+        reject_number_conflicts=aux_path is not None
     )
     if args.preserve_citations:
         # Pandoc citeproc owns citation rendering and bibliography generation.
@@ -1466,7 +1518,7 @@ def main() -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(text, encoding='utf-8')
     if args.dependency_manifest:
-        write_dependency_manifest(args.dependency_manifest, dependencies, args.encoding)
+        write_dependency_manifest(args.dependency_manifest, dependencies, args.encoding, auxiliary_files, declaration)
 
 
 if __name__ == '__main__':

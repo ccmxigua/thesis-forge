@@ -9,9 +9,10 @@ import argparse,copy,json,re,os
 from lxml import etree as E
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
-from word_web_header_candidate import (W,R,N,Q,need,digest,xml,parse,same,val,check_header_field_markers,style_chain,style_id,effective_pflag,refs,source_heading,unique_section_elements,has_fields)
+from word_web_header_candidate import (W,R,N,Q,need,digest,parse,same,val,check_header_field_markers,style_chain,style_id,effective_pflag,refs,source_heading,unique_section_elements,header_write_sections,has_fields)
 from word_web_section_header_cache_refresh import part_for
 from page_field_ops import inspect_docx
+from header_cache_xml import replace_header_cache
 from saved_docx_guard import (check_footer, check_style_defaults, check_title_runs,
                               check_visibility, inspect_structure, RESTRICTED_NAMES)
 from uno_toc_evidence import _level
@@ -61,13 +62,14 @@ def ref_partition(raw):
     need(match is not None,"ref_operand_or_switch_unsupported")
     return h,instruction,match[1],result_runs
 
-def bind_ref(z,raw,bindings):
+def bind_ref(z,raw,bindings,*,diagnostic=False):
     need(len(z.namelist())==len(set(z.namelist())) and sum(i.file_size for i in z.infolist())<=512*1024*1024 and z.testzip() is None,'source_package_unresolved')
     need(not any(n.startswith('_xmlsignatures/') or n.lower().endswith('vbaproject.bin') for n in z.namelist()),'signed_or_macro_package_unsupported')
     doc=Document(BytesIO(raw));styles={s.style_id:s for s in doc.styles};need(len(styles)==len(doc.styles),'style_id_duplicate')
     check_style_defaults(parse(z.read('word/styles.xml')), styles)
     defaults=[s.style_id for s in doc.styles if s.type==1 and s.element.get(Q('default'),'0').lower() in {'1','true','on'}];need(len(defaults)<=1,'default_style_ambiguous');default=defaults[0] if defaults else None
-    body=parse(z.read('word/document.xml')).find(Q('body'));sections=unique_section_elements(body)
+    body=parse(z.read('word/document.xml')).find(Q('body'))
+    sections = unique_section_elements(body) if diagnostic else header_write_sections(body)
     need(type(bindings) is dict and len(bindings)>=2 and all(type(k) is int and type(v) is str for k,v in bindings.items()) and sorted(bindings)==list(range(min(bindings),len(sections)+1)) and min(bindings)>=1 and len({v.casefold() for v in bindings.values()})==len(bindings),'explicit_terminal_section_bookmark_bindings_required')
     settings=parse(z.read('word/settings.xml'));need(len(settings.findall(Q('evenAndOddHeaders')))<=1 and not val(settings.find(Q('evenAndOddHeaders'))),'odd_even_scope_unsupported')
     rel_doc=parse(z.read('word/_rels/document.xml.rels'));rels={x.get('Id'):x for x in rel_doc};need(len(rels)==len(rel_doc) and None not in rels,'document_relationship_ambiguous')
@@ -118,7 +120,7 @@ def diagnose(source,bindings):
             _, restrictions = inspect_structure(z)
             out["write_restriction_markers"] = restrictions
             out["protection_markup_present"] = bool(set(RESTRICTED_NAMES).intersection(restrictions))
-            out["observations"] = bind_ref(z,raw,bindings)
+            out["observations"] = bind_ref(z,raw,bindings,diagnostic=True)
         out['status']='diagnostic_only'
     except (ValueError,KeyError,OSError,BadZipFile,PackageNotFoundError,E.XMLSyntaxError) as exc:out['findings'].append(str(exc))
     return out
@@ -128,7 +130,7 @@ def changed_cache(raw,title):
     for i,n in enumerate(nodes):
         n.text=title if i==0 else ''
         if (n.text or '').startswith(' ') or (n.text or '').endswith(' '):n.set(SPACE,'preserve')
-    out=xml(root);new,code2,name2,runs2=ref_partition(out);need((code,name)==(code2,name2) and ''.join(x.find(Q('t')).text or '' for x in runs2)==title,'ref_field_changed')
+    out=replace_header_cache(raw,root,nodes);new,code2,name2,runs2=ref_partition(out);need((code,name)==(code2,name2) and ''.join(x.find(Q('t')).text or '' for x in runs2)==title,'ref_field_changed')
     for run,(t,attrs) in zip(runs2,baseline):n=run.find(Q('t'));n.text=t;n.attrib.clear();n.attrib.update(attrs)
     need(same(new,before),'non_cache_xml_changed');return out
 

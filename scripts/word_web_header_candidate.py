@@ -57,6 +57,7 @@ def field_flag(node,name):
     v=node.get(Q(name),"false").lower();need(v in {"0","1","true","false","on","off"},"ambiguous_field_flag")
     return v in {"1","true","on"}
 def check_header_field_markers(header):
+    need(not any(len(n) for n in header.iter(Q("t"))), "header_cache_markup_unsupported")
     for marker in header.iter(Q("fldSimple"),Q("fldChar")):
         need(not field_flag(marker,"fldLock") and not field_flag(marker,"dirty"),
              "dynamic_header_field_locked_or_dirty")
@@ -159,7 +160,8 @@ def cache(raw,title,styles):
         if i==0 and (title.startswith(" ") or title.endswith(" ")):
             t.set("{http://www.w3.org/XML/1998/namespace}space","preserve")
     # Keep every run, instruction, style, border, and other formatting node.
-    return xml(h)
+    from header_cache_xml import replace_header_cache
+    return replace_header_cache(raw,h,[r.find(Q("t")) for r in runs])
 
 def require_unambiguous_school_boundary_authority(spec):
     """Hold on explicit boundary properties not proven equivalent to new sections.
@@ -204,6 +206,18 @@ def unique_section_elements(body):
          "body_section_structure_unresolved")
     return sections
 
+def header_write_sections(body):
+    """Reject misplaced or ambiguous source properties before any header preparation."""
+    from section_property_order import inspect_section_order
+    sections = unique_section_elements(body)
+    issues = []
+    for number, section in enumerate(sections, 1):
+        _, finding = inspect_section_order(section)
+        if finding:
+            issues.append(f"{number}={finding['code']}")
+    need(not issues, "header_section_order_unresolved[" + ",".join(issues) + "]")
+    return sections
+
 def source_heading(p,styles,sid):
     need(p.getparent().tag==Q("body") and style_id(p)==sid,"chapter_style_ambiguous")
     title=source_plain_text(p)
@@ -231,7 +245,7 @@ def analyze(source,raw,z,body_start_section):
     default_style=defaults[0] if defaults else None
     doc=parse(z.read("word/document.xml"));body=doc.find(Q("body"))
     need(body is not None,"body_missing")
-    sections=unique_section_elements(body)
+    sections=header_write_sections(body)
     need(isinstance(body_start_section,int) and not isinstance(body_start_section,bool)
          and body_start_section==len(sections),"one_terminal_body_section_required")
     old_body=sections[-1]
@@ -386,17 +400,18 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
                 if created:ib[idx-1].remove(pr)
                 ib[idx].find(Q("pPr")).insert(pos,pb)
             need(same(inverse,old_document),"unexpected_body_or_toc_change")
-            new_secs=unique_section_elements(body)
+            new_secs=header_write_sections(body)
             need(len(new_secs)==len(secs)+len(heads)-1 and all(same(a,b) for a,b in zip(front,new_secs[:-len(heads)])),
                  "unexpected_front_section_change")
             updates={"[Content_Types].xml":xml(content),"word/_rels/document.xml.rels":xml(rels),"word/document.xml":xml(doc)}
             # No source write, no replacement of an existing candidate.
             with NamedTemporaryFile(dir=destination.parent,suffix=".docx",delete=False) as f:temp=Path(f.name)
             with ZipFile(temp,"w") as out:
+                out.comment=z.comment
                 for n in z.infolist():out.writestr(copy.copy(n),updates.get(n.filename,z.read(n.filename)))
                 for name,data in new.items():out.writestr(name,data,compress_type=ZIP_DEFLATED)
             with ZipFile(temp) as check:
-                need(check.testzip() is None and set(check.namelist())==set(z.namelist())|set(new),"candidate_zip_integrity_failed")
+                need(check.comment==z.comment and check.testzip() is None and set(check.namelist())==set(z.namelist())|set(new),"candidate_zip_integrity_failed")
                 need(all(check.read(n)==z.read(n) for n in z.namelist() if n not in updates),"unapproved_package_member_change")
         after=inspect_docx(temp)
         need(not after["findings"] and after["section_count"]==len(before["sections"])+len(heads)-1,"candidate_section_audit_failed")

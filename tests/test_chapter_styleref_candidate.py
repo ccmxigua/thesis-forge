@@ -28,14 +28,14 @@ def fixture(root, *, complex_header=False, rename=False, shared=False, odd=False
     doc.add_paragraph("Cover")
     front = doc.add_section()
     doc.add_paragraph("Front matter")
-    front._sectPr.append(node("pgNumType", fmt="upperRoman", start="7"))
+    front._sectPr.find(qn("w:cols")).addprevious(node("pgNumType", fmt="upperRoman", start="7"))
     front.footer.is_linked_to_previous = False
     field(front.footer.paragraphs[0], r" PAGE \* ROMAN ", "VII")
     for i, title in enumerate(("First heading", "Second heading"), 3):
         sec = doc.add_section()
         for item in sec._sectPr.xpath("./w:pgNumType"):
             sec._sectPr.remove(item)
-        sec._sectPr.append(node("pgNumType", fmt="decimal", **({"start": "9"} if i == 3 else {})))
+        sec._sectPr.find(qn("w:cols")).addprevious(node("pgNumType", fmt="decimal", **({"start": "9"} if i == 3 else {})))
         if i == 3 or not shared:
             sec.header.is_linked_to_previous = False
             form = complex_field if complex_header else field

@@ -19,9 +19,10 @@ from docx.opc.exceptions import PackageNotFoundError
 from word_web_header_candidate import (
     W,R,N,Q,RID,Hold,Unresolved,need,digest,xml,parse,same,val,field_flag,
     style_chain,style_id,effective_pflag,refs,dynamic_partition,source_heading,
-    unique_section_elements,static_even,has_fields,
+    header_write_sections,static_even,has_fields,
 )
 from page_field_ops import inspect_docx
+from header_cache_xml import replace_header_cache
 from section_model import compile_section_plan,audit_plan_against_docx
 from semantic_contract import strict_json_loads
 
@@ -81,7 +82,7 @@ def refresh_existing_cache(raw,title,styles):
     # outside the intended result text is unchanged.
     before=parse(raw);before_partition=dynamic_partition(raw,styles)
     before_nodes=[r.find(Q("t")) for r in before_partition[-1]]
-    after_raw=xml(h)
+    after_raw=replace_header_cache(raw,h,nodes)
     new,instruction,new_sid,new_mode,new_runs=dynamic_partition(after_raw,styles)
     need((instruction,new_sid,new_mode)==(instr,sid,mode),"existing_dynamic_field_semantics_changed")
     restored=copy.deepcopy(new)
@@ -110,7 +111,7 @@ def analyze(z,raw,source,body_start_section):
     default_style=defaults[0] if defaults else None
     document=parse(z.read("word/document.xml"));body=document.find(Q("body"))
     need(body is not None,"body_missing")
-    sections=unique_section_elements(body)
+    sections=header_write_sections(body)
     need(isinstance(body_start_section,int) and not isinstance(body_start_section,bool)
          and 1<=body_start_section<len(sections),"multiple_existing_body_sections_required")
     settings=parse(z.read("word/settings.xml"))
@@ -235,9 +236,10 @@ def prepare_cache_candidate(source,destination,*,expected_source_sha256,body_sta
             need(stale==expected_stale_sections and changes,"observed_stale_section_set_mismatch")
             with NamedTemporaryFile(dir=destination.parent,suffix=".docx",delete=False) as f:temporary=Path(f.name)
             with ZipFile(temporary,"w") as out:
+                out.comment=z.comment
                 for info in z.infolist():out.writestr(copy.copy(info),changes.get(info.filename,z.read(info.filename)))
             with ZipFile(temporary) as new:
-                need(set(new.namelist())==set(z.namelist()) and new.testzip() is None
+                need(new.comment==z.comment and set(new.namelist())==set(z.namelist()) and new.testzip() is None
                      and {n for n in z.namelist() if z.read(n)!=new.read(n)}==set(changes),"candidate_unapproved_member_change")
         after=inspect_docx(temporary)
         need(not after["findings"] and before["section_count"]==after["section_count"],"candidate_section_audit_failed")

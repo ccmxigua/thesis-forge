@@ -49,6 +49,23 @@ or false preserves the existing disabled state. Duplicates, other payloads
 and other locations hold. REF preparation retains its stricter rule on
 the presence of this setting. Never delete a marker to obtain a candidate.
 
+Treat header preview as an operation that can change the saved file. In one
+six-page Word Web control, entering preview without typing or updating a
+field eventually added blank cover header and footer parts and a blank front
+header. Their new references appeared after docGrid. An early download was
+still unchanged despite the saved indicator. A later download already had
+these changes while preview was open. Keep the source and both downloads
+separate. Bind each print observation to matching downloads on both sides.
+Avoid entering preview when checking only the visible page.
+
+Inspect every saved section before splitting, binding or preparing header
+results, including sections before the body. The header writers report
+one-based section numbers in `header_section_order_unresolved`. The lower
+level compatibility report stores a zero-based `evidence.section`. Preserve
+a failing revision. Any order repair belongs on an independently reviewed
+copy and needs fresh native observations. A matching print alone cannot
+resolve this finding.
+
 Check the effective document and character defaults, the chapter title and
 all active body header and footer styles for hidden text. Each active
 footer must resolve to a single visible decimal PAGE field with no other
@@ -62,6 +79,13 @@ formatting node and paragraph. The original DOCX body including its TOC,
 styles, sections, page numbering, footers, relationships, static headers,
 and every other package member remain byte-identical. The output never
 overwrites an existing path.
+
+Cache preparation for STYLEREF and REF preserves the original header bytes
+outside the bound result text. A changed run may need an expanded empty text
+element or a local xml:space adjustment to retain spaces. The writer checks
+the complete parsed result against the intended edit and rejects ambiguous
+text markup. ZIP compression may differ. Compare uncompressed parts and
+retain the distinct source and candidate file hashes.
 
 A real native title edit that leaves an old cached header is **still a failed
 native live-update test**. This command creates a proposed cache preparation

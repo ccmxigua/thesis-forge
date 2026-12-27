@@ -28,7 +28,7 @@ from saved_docx_guard import (
 )
 from word_web_header_candidate import (
     N, Q, digest, dynamic_partition, effective_pflag, field_flag, has_fields, need, parse,
-    refs, same, source_heading, style_chain, style_id, unique_section_elements, val, xml,
+    refs, same, source_heading, style_chain, style_id, header_write_sections, val, xml,
 )
 from word_web_section_header_cache_refresh import part_for
 
@@ -169,7 +169,7 @@ def changes_for(z, raw, bindings, proposed):
         if xml(root) != original:
             root = parse(original)
     body = root.find(Q("body"))
-    sections = unique_section_elements(body)
+    sections = header_write_sections(body)
     need(all(x.tag in (Q("p"), Q("sectPr")) for x in body)
          and not has_fields(body) and not body.xpath(".//w:sdt|.//w:altChunk|.//w:txbxContent", namespaces=N),
          "plain_pre_toc_body_required")

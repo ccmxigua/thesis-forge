@@ -24,7 +24,7 @@ from page_field_ops import inspect_docx
 from saved_docx_guard import inspect_structure, check_title_runs
 from word_web_header_candidate import (
     Q, digest, dynamic_partition, need, parse, refs, same, source_heading,
-    unique_section_elements, xml,
+    header_write_sections, xml,
 )
 from word_web_section_header_cache_refresh import part_for
 
@@ -98,7 +98,7 @@ def build_changes(z, raw, bindings, ids, before):
     root = parse(original)
     body = root.find(Q("body"))
     need(body is not None, "body_missing")
-    sections = unique_section_elements(body)
+    sections = header_write_sections(body)
     need(sorted(bindings) == list(range(min(bindings), len(sections)+1)),
          "terminal_body_sections_required")
     rel_doc = parse(z.read("word/_rels/document.xml.rels"))

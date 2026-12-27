@@ -249,6 +249,12 @@ markers intact. Hold on hidden title or story text, missing or non-decimal
 active PAGE fields, or any locked or dirty field control. Check stored
 results, live editor pages and native print pages separately after edits.
 
+Opening header preview in Word for the web can save changes to section
+references. Keep the last independently verified download. Recheck all
+sections, including front matter, before preparing a header candidate.
+A misplaced reference or ambiguous property order blocks preparation.
+Preserve the failing revision and [compare the downloads](docs/word-web-post-native-cache-candidates.md#a-existing-section-local-dynamic-chapter-cache-after-a-later-title-edit).
+
 If a later title edit leaves the section-local cached header stale, or a
 native TOC whole-table refresh returns incorrect printed folios, preserve
 the failed native verdict. The [post-native cache candidates](docs/word-web-post-native-cache-candidates.md)

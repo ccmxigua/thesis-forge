@@ -24,7 +24,7 @@ def complex_field(p,instr,cache):
         else:q=OxmlElement('w:'+kind);q.text=text
         r.append(q);p._p.append(r)
 def numbering(s,fmt,start):
-    x=OxmlElement('w:pgNumType');x.set(qn('w:fmt'),fmt);x.set(qn('w:start'),str(start));s._sectPr.append(x)
+    x=OxmlElement('w:pgNumType');x.set(qn('w:fmt'),fmt);x.set(qn('w:start'),str(start));s._sectPr.find(Q("cols")).addprevious(x)
 def make_source(path,*,odd_even=False,even_dynamic=False,even_missing=False,first=False,locked=False,
                 chapter_break=True,duplicate=False,section_start=WD_SECTION.NEW_PAGE,custom=False,
                 derived=False,front_chapter=False,section_extra=False,global_note_restart=False,

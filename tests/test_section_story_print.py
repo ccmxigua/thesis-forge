@@ -1,0 +1,179 @@
+"""Synthetic print-band fixtures only. No native verification or automatic section inference."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+import math
+import json
+import subprocess
+import shutil
+import sys
+
+from docx import Document
+from docx.enum.section import WD_SECTION_START
+from docx.oxml.ns import qn
+import fitz
+
+from tests.test_native_toc_folio_gate import node, field
+from tests.test_section_story_diagnostic import sha
+import section_story_diagnostic as story
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PrintedStoryTests(TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.src, self.post, self.pdf = [self.root / v for v in ("before.docx","again.docx","output.pdf")]
+        self.make_doc()
+        self.make_print()
+
+    def make_doc(self, first="off", even="true", two=False, continuous=False, identical=False, dynamic=False):
+        d = Document()
+        d.add_heading("New title",1)
+        sec = d.sections[0]
+        h = sec.header.paragraphs[0]
+        if dynamic:
+            field(h,' STYLEREF "Heading 1" ',"Old title")
+        else:
+            h.text = "Default"
+        sec.even_page_header.paragraphs[0].text = "Even" if not identical else "Default"
+        sec.first_page_header.paragraphs[0].text = "First"
+        sec._sectPr.append(node("pgNumType",start="10",fmt="decimal"))
+        if first is not None:
+            sec._sectPr.append(node("titlePg",val=first))
+        if even is not None:
+            d.settings.element.append(node("evenAndOddHeaders",val=even))
+        if two:
+            d.add_section(WD_SECTION_START.CONTINUOUS if continuous else WD_SECTION_START.NEW_PAGE)
+            d.add_heading("Second",1)
+        d.save(self.src)
+        shutil.copyfile(self.src,self.post)
+
+    def make_print(self, titles=("Even","Default","Even"), hidden=False, extra=False, cross=False, rotated=False):
+        with fitz.open() as pdf:
+            for i,t in enumerate(titles):
+                pg = pdf.new_page(width=612,height=792)
+                if t:
+                    pg.insert_text((80,62 if cross else 45),t,render_mode=3 if hidden else 0)
+                if extra:
+                    pg.insert_text((90,25),"Another private line")
+                pg.insert_text((70,120),"New title")
+                pg.insert_text((72,165),"Private paragraph never output")
+                pg.insert_text((302,750),str(i+10))
+                if rotated:
+                    pg.set_rotation(90)
+            pdf.save(self.pdf)
+
+    def call(self, **changes):
+        opts = dict(source_sha=sha(self.src), pdf_sha=sha(self.pdf), post_pdf_docx=self.post,
+                    section_first_pages=[1], body_y_pt=(60,730), origin="print")
+        opts.update(changes)
+        before = {f.name:sha(f) for f in self.root.iterdir() if f.is_file()}
+        r = story.observe_print(self.src,self.pdf,**opts)
+        self.assertEqual(before,{f.name:sha(f) for f in self.root.iterdir() if f.is_file()})
+        for v in [str(self.root),"Another private line","Private paragraph","New title","Old title"]:
+            self.assertNotIn(v,json.dumps(r))
+        for key in ("submission_ready","native_verified","interactive_click_verified",
+                    "printed_folios_verified","native_live_update_pass","same_revision_verified",
+                    "section_mapping_verified","whole_refresh_verified"):
+            self.assertIs(r[key],False)
+        return r
+
+    def pages(self,**opts):
+        r = self.call(**opts)
+        self.assertEqual(r["status"],"diagnostic_only",r)
+        return r["pages"]
+
+    def blocked(self, **opts):
+        r = self.call(**opts)
+        self.assertEqual(r["status"],"hold",r)
+        self.assertTrue(r["findings"])
+        self.assertNotIn("pages",r)
+
+    def test_page_ordinals_not_printed_numbers_and_no_toc_required(self):
+        pages = self.pages()
+        self.assertEqual([x["expected_variant"] for x in pages],["default","even","default"])
+        self.assertEqual([x["lower_band"]["candidate"] for x in pages],["10","11","12"])
+        self.assertEqual([x["matching_saved_variants"] for x in pages],[["even"],["default"],["even"]])
+        self.assertEqual([x["expected_cache_relation"] for x in pages],["different"]*3)
+        self.assertEqual([x["physical_page"] for x in pages],[1,2,3])
+
+    def test_first_override_and_disabled_switches_are_independent(self):
+        for first,even,expected in [("true","1",["first","even","default"]),("on","false",["first","default","default"]),
+                                    ("0","off",["default"]*3),(None,None,["default"]*3)]:
+            with self.subTest(first=first,even=even):
+                self.make_doc(first,even)
+                self.assertEqual([p["expected_variant"] for p in self.pages()],expected)
+
+    def test_restart_ordinal_with_inherited_header_even_on_physical_page_two(self):
+        self.make_doc(two=True)
+        pages=self.pages(section_first_pages=[1,2])
+        self.assertEqual([p["section_page"] for p in pages],[1,1,2])
+        self.assertEqual([p["section"] for p in pages],[1,2,2])
+        self.assertEqual([p["expected_variant"] for p in pages],["default","default","even"])
+        self.assertEqual(pages[1]["expected_binding"],"inherited")
+        self.assertEqual(pages[2]["expected_cache_relation"],"match")
+
+    def test_ambiguous_visible_cache_keeps_all_matches(self):
+        self.make_doc(identical=True)
+        self.make_print(titles=("Default","Default"))
+        self.assertEqual(self.pages()[0]["matching_saved_variants"],["default","even"])
+
+    def test_dynamic_printed_change_is_separate_from_saved_cache(self):
+        self.make_doc(even="0",dynamic=True)
+        self.make_print(titles=("New title","Old title","Unrelated content"))
+        changed,old,other=self.pages()
+        self.assertEqual(changed["expected_cache_relation"],"different")
+        self.assertTrue(changed["upper_equals_first_body_line"])
+        self.assertEqual(old["expected_cache_relation"],"match")
+        self.assertFalse(old["upper_equals_first_body_line"])
+        self.assertEqual(other["matching_saved_variants"],[])
+        self.assertNotIn("Unrelated content",json.dumps(other))
+
+    def test_no_assumption_from_ambiguous_or_invisible_ink(self):
+        for choice in [dict(extra=True),dict(hidden=True),dict(cross=True),dict(titles=(None,))]:
+            with self.subTest(choice=choice):
+                self.make_print(**choice)
+                p=self.pages()[0]
+                self.assertIsNotNone(p["upper_band"]["issue"])
+                self.assertIsNone(p["upper_band"]["text_sha256"])
+                self.assertIsNone(p["upper_equals_first_body_line"])
+                self.assertEqual(p["matching_saved_variants"],[])
+                self.assertEqual(p["expected_cache_relation"],"unresolved")
+
+    def test_no_guessing_boundaries_or_sections(self):
+        self.make_doc(two=True)
+        for first in ([],[1],[2,3],[1,1],[1,4],[1,False],[1,2.0],[1,2,3],None):
+            with self.subTest(first=first):
+                self.blocked(section_first_pages=first)
+        self.make_doc(two=True,continuous=True)
+        self.blocked(section_first_pages=[1,2])
+        self.make_doc()
+        for b in [(0,730),(70,800),(False,730),(math.nan,730),(60,math.inf),(-1,730),(730,60),None]:
+            with self.subTest(b=b):
+                self.blocked(body_y_pt=b)
+
+    def test_post_copy_and_print_identity_required(self):
+        self.blocked(origin="export")
+        self.blocked(source_sha="3"*64)
+        self.blocked(pdf_sha="4"*64)
+        self.blocked(post_pdf_docx=self.src)
+        self.blocked(post_pdf_docx=None)
+        self.post.write_bytes(b"other revision")
+        self.blocked()
+        shutil.copyfile(self.src,self.post)
+        self.make_print(rotated=True)
+        self.blocked()
+
+    def test_real_entrypoint(self):
+        script=ROOT/"scripts/section_story_diagnostic.py"
+        r=subprocess.run([sys.executable,"-B",str(script),str(self.src),str(self.pdf),
+                          "--source-sha256",sha(self.src),"--pdf-sha256",sha(self.pdf),
+                          "--post-pdf-docx",str(self.post),"--origin","print","--body-y-pt","60","730",
+                          "--section-first-pages","1"],text=True,capture_output=True)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertEqual(json.loads(r.stdout),self.call())
+        policy=json.loads((ROOT/"skill-package.json").read_text())
+        self.assertEqual(policy["entrypoints"]["section_story_diagnostic"],"scripts/section_story_diagnostic.py")

@@ -139,3 +139,172 @@ def compare_bindings(a, b):
                                         "variant": variant, "changes": changed})
     result.update(alignment="section_ordinal_only", changed_slots=differences)
     return result
+
+
+def _band_evidence(page, top, bottom):
+    """Keep the printed string private. Report exact visible-line comparisons only."""
+    import fitz
+    from native_toc_pdf_diagnostic import _ink_issue, _lower_band, literal, box
+
+    lines = []
+    for block in page.get_text("rawdict", flags=0)["blocks"]:
+        for line in block.get("lines", []):
+            chars = [ch for span in line["spans"] for ch in span["chars"]]
+            value = literal("".join(c["c"] for c in chars))
+            if value:
+                lines.append((line, chars, value))
+    above = [item for item in lines if item[0]["bbox"][1] < top]
+    body = sorted((item for item in lines if item[0]["bbox"][1] >= top and item[0]["bbox"][3] <= bottom),
+                  key=lambda item: item[0]["bbox"][1])
+
+    def single_line(items):
+        result = {"text_sha256": None, "rect_pt": None, "issue": None}
+        if not items:
+            result["issue"] = "no_text_line"
+        elif len(items) != 1:
+            result["issue"] = "text_not_isolated"
+        else:
+            line, chars, text = items[0]
+            rect = box(line["bbox"])
+            result["rect_pt"] = rect
+            if rect[1] < top < rect[3]:
+                result["issue"] = "boundary_overlap"
+            elif (tuple(line["dir"]) != (1, 0) or line["wmode"]
+                    or not page.rect.contains(fitz.Rect(rect))):
+                result["issue"] = "line_geometry_unresolved"
+            else:
+                result["issue"] = _ink_issue(page, chars)
+                if result["issue"] is None:
+                    result["text_sha256"] = sha256(text.encode()).hexdigest()
+        return result
+
+    upper = single_line(above)
+    first = single_line([item for item in body if item[0]["bbox"][1] < body[0][0]["bbox"][3]])
+    if any(line["bbox"][1] < top < line["bbox"][3] for line, _, _ in lines):
+        first.update(text_sha256=None, issue="boundary_overlap")
+    a, b = upper["text_sha256"], first["text_sha256"]
+    return dict(upper_band=upper, first_body_line=first, lower_band=_lower_band(page, bottom, lines),
+                upper_equals_first_body_line=a == b if a and b else None)
+
+
+def _print_pages(pdf, bindings, contracts, starts, bounds):
+    """Section boundaries are supplied independently of the footer numbers."""
+    import math
+    from bisect import bisect_right
+    from native_toc_folio_gate import page_geometry_matches
+
+    sections = bindings["sections"]
+    need(type(starts) in (list, tuple) and len(starts) == len(sections) > 0
+         and all(type(v) is int and 1 <= v <= len(pdf) for v in starts)
+         and starts[0] == 1 and list(starts) == sorted(set(starts)), "section_page_map_unresolved")
+    need(all(s["start_type"] == "nextPage" for s in contracts), "section_break_unsupported")
+    need(type(bounds) in (list, tuple) and len(bounds) == 2
+         and all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
+         and 0 < bounds[0] < bounds[1], "story_print_bounds_unresolved")
+    pages = []
+    for page in pdf:
+        physical = page.number + 1
+        index = bisect_right(starts, physical) - 1
+        section = sections[index]
+        ordinal = physical - starts[index] + 1
+        need(page.rect == page.mediabox == page.cropbox and page_geometry_matches(page, contracts[index]),
+             "story_print_geometry_unresolved")
+        need(bounds[1] < page.rect.height, "story_print_bounds_unresolved")
+        # ECMA-376 evenAndOddHeaders counts from 1 within each section, including
+        # the first sheet when titlePg selects the first-page override.
+        variant = ("first" if ordinal == 1 and section["different_first_page"] else
+                   "even" if bindings["even_and_odd_headers"] and ordinal % 2 == 0 else "default")
+        slots = section["slots"]["header"]
+        expected = slots[variant]
+        evidence = _band_evidence(page, *bounds)
+        value = evidence["upper_band"]["text_sha256"]
+        # All exact stored text matches are reported, including dormant slots.
+        # Equal text cannot identify a renderer-selected part or prove a field update.
+        hits = [v for v in VARIANTS if value and slots[v]["text_sha256"] == value]
+        relation = "unresolved"
+        if value and expected["text_characters"]:
+            relation = "match" if variant in hits else "different"
+        pages.append(dict(physical_page=physical, section=index + 1, section_page=ordinal,
+                          expected_variant=variant, expected_binding=expected["binding"],
+                          expected_cache_relation=relation, matching_saved_variants=hits, **evidence))
+    return pages
+
+
+def observe_print(source, pdf_path, *, source_sha, pdf_sha, post_pdf_docx, section_first_pages,
+                  body_y_pt, origin):
+    """Observe section-local expectations and printed bands. Never authorize release."""
+    from io import BytesIO
+    from pathlib import Path
+    from zipfile import ZipFile, BadZipFile
+    import fitz
+    from docx import Document
+    from docx.opc.exceptions import PackageNotFoundError
+    from native_toc_folio_gate import section_map, section_contracts, Unresolved
+    from native_toc_cache_diagnostic import sections
+    from saved_docx_guard import inspect_structure
+    from word_web_header_candidate import Hold
+
+    result = dict(protocol="section_story_print_diagnostic_v1", status="hold", findings=[],
+                  submission_ready=False, native_verified=False, native_live_update_pass=False,
+                  same_revision_verified=False, section_mapping_verified=False, whole_refresh_verified=False,
+                  interactive_click_verified=False, printed_folios_verified=False)
+    try:
+        need(origin == "print" and post_pdf_docx is not None, "story_print_and_copy_required")
+        src, pdf_file, post = map(Path, (source, pdf_path, post_pdf_docx))
+        need(all(f.is_file() and not f.is_symlink() for f in (src, pdf_file, post)) and not src.samefile(post),
+             "story_print_input_unresolved")
+        raw, printed = src.read_bytes(), pdf_file.read_bytes()
+        need(sha256(raw).hexdigest() == source_sha, "source_sha256_mismatch")
+        need(sha256(printed).hexdigest() == pdf_sha, "pdf_sha256_mismatch")
+        need(post.read_bytes() == raw, "post_pdf_copy_sha256_mismatch")
+        need(printed.startswith(b"%PDF-"), "story_print_pdf_unresolved")
+        with ZipFile(BytesIO(raw)) as archive:
+            inspect_structure(archive)
+            settings = parse(archive.read("word/settings.xml"))
+            doc = Document(BytesIO(raw))
+            section_map(doc)
+            records = sections(doc, archive)
+            bindings = observe_bindings(doc, archive, settings, records)
+            contracts = section_contracts(doc)
+        with fitz.open(stream=printed, filetype="pdf") as pdf:
+            need(pdf.is_pdf and len(pdf) and not pdf.needs_pass and not pdf.is_repaired, "story_print_pdf_unresolved")
+            pages = _print_pages(pdf, bindings, contracts, section_first_pages, body_y_pt)
+            need(not pdf.is_repaired, "story_print_pdf_unresolved")
+        result.update(status="diagnostic_only", source_sha256=source_sha, pdf_sha256=pdf_sha,
+                      post_pdf_docx_sha256=source_sha, origin=origin, map_origin="operator_supplied",
+                      bounds_origin="operator_supplied", section_first_pages=list(section_first_pages),
+                      body_y_pt=list(body_y_pt), section_stories=bindings, pages=pages,
+                      comparison_scope="printed_trimmed_nfc_line_to_exact_stored_text_digest")
+    except (Hold, Unresolved) as exc:
+        import re
+        code = str(exc)
+        result["findings"] = [code if re.fullmatch(r"[a-z][a-z0-9_]{0,90}", code)
+                              else "story_print_unresolved"]
+    except (ValueError, TypeError, KeyError, IndexError, OSError, AttributeError, RuntimeError,
+            ArithmeticError, ET.XMLSyntaxError, PackageNotFoundError, BadZipFile):
+        result["findings"] = ["story_print_unresolved"]
+    return result
+
+
+def main():
+    import argparse
+    p = argparse.ArgumentParser(description="Read-only comparison of printed headers and section-local slots.")
+    p.add_argument("source")
+    p.add_argument("pdf")
+    p.add_argument("--source-sha256", required=True)
+    p.add_argument("--pdf-sha256", required=True)
+    p.add_argument("--post-pdf-docx", required=True)
+    p.add_argument("--origin", choices=("print",), required=True)
+    p.add_argument("--section-first-pages", type=int, nargs="+", required=True,
+                   help="One independently observed first physical page per next-page section.")
+    p.add_argument("--body-y-pt", nargs=2, type=float, required=True, metavar=("TOP", "BOTTOM"))
+    a = p.parse_args()
+    data = observe_print(a.source, a.pdf, source_sha=a.source_sha256, pdf_sha=a.pdf_sha256,
+                         post_pdf_docx=a.post_pdf_docx, section_first_pages=a.section_first_pages,
+                         body_y_pt=a.body_y_pt, origin=a.origin)
+    print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
+    return 2 if data["status"] == "hold" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

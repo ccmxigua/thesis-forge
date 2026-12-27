@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.23-candidate-r25-story-activation",
+  "version": "1.0.4-rc.24-candidate-r26-local-links-and-print",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -420,9 +420,12 @@
     "tests/test_folio_link_control.py",
     "scripts/section_story_diagnostic.py",
     "tests/test_section_story_diagnostic.py",
+    "tests/test_section_story_print.py",
     "tests/test_section_property_order.py",
     "tests/test_settings_property_order.py",
-    "tests/test_story_activation.py"
+    "tests/test_story_activation.py",
+    "scripts/toc_local_link_candidate.py",
+    "tests/test_toc_local_link_candidate.py"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",
@@ -445,7 +448,9 @@
     "bookmark_ref_header_cache": "scripts/bookmark_ref_header_cache.py",
     "chapter_styleref_candidate": "scripts/chapter_styleref_candidate.py",
     "native_toc_cache_diagnostic": "scripts/native_toc_cache_diagnostic.py",
-    "folio_link_control": "scripts/folio_link_control.py"
+    "folio_link_control": "scripts/folio_link_control.py",
+    "toc_local_link_candidate": "scripts/toc_local_link_candidate.py",
+    "section_story_diagnostic": "scripts/section_story_diagnostic.py"
   },
   "validated_environment": {
     "python": "3.12",

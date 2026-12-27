@@ -161,12 +161,12 @@ def ordinary_rows(doc, resolve, sections, expected):
         need(len(tabs) == 1, ROW)
         trailing += count
         sep, = tabs
-        anchor, title, _, _ = field(parts[:sep], False)
+        anchor, title, _, title_quoted = field(parts[:sep], False)
         target, number, kind, quoted = field(parts[sep + 1:], True)
         need(anchor == target and folio(number) and number == number.strip(), ROW)
         rows.append(dict(anchor=anchor, title=title, target=title, cached_folio=number,
                          target_section=resolve(anchor, title), source_section=sections[p] + 1,
-                         number_type=kind, quoted=quoted))
+                         number_type=kind, quoted=quoted, title_target_quoted=title_quoted))
     need(rows, ROW)
     return rows, outside, trailing
 
@@ -250,6 +250,7 @@ def measurements(data, bounds):
             need(entry["band"] == "body" and entry["folio"] == row["cached_folio"], SHAPE)
             glyphs = metrics(pdf[number - 1], entry, row["title"])
             record = dict(anchor=row["anchor"], number_type=row["number_type"], quoted=row["quoted"],
+                          title_target_quoted=row["title_target_quoted"],
                           source_row=n, entry_page=number, ink_issue=entry["ink_issue"],
                           leader_fonts=glyphs["leaders"], printed_footer=None, editor_clicks=None)
             for label in ("title", "folio"):

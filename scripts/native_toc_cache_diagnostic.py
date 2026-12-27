@@ -156,6 +156,7 @@ def saved_rows(doc):
                          "source_section": mapping[lp]+1, "target_section": mapping[target]+1,
                          "field_path": ["TOC","HYPERLINK","PAGEREF"],
                          "hyperlink": instruction(link), "pageref": instruction(ref),
+                         "title_target_quoted": HYPERLINK.fullmatch(instruction(link))[1] is not None,
                          "cached_folio": token, "physical_page": None, "printed_footer": None})
     need(len(rows) == len({r["anchor"] for r in rows}), "duplicate_toc_target")
     nested = {node for f in flatten_fields(roots) for node in f["simple_fields"]}

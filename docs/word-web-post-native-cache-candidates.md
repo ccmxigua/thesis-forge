@@ -649,3 +649,67 @@ For a one-variable comparison, keep the settings bytes fixed while changing
 section order. In a separate pair, keep the main document bytes fixed while
 changing settings order. Report any archive member that also changed and
 avoid assigning a cause when the comparison changes both parts.
+
+## N. Local bookmark targets in an automatic directory
+
+When the editor opens the wrong page, record the actual title and number
+clicks first. In the paired diagnostic, `title_target_quoted` describes the
+title HYPERLINK operand. The separate `quoted` key describes the number
+instruction. In an automatic row the outer HYPERLINK encloses the nested
+PAGEREF, so the two keys can differ.
+
+For a controlled comparison on an authorized copy, run the explicit candidate
+command. Choose a new destination and pin the exact source bytes.
+
+```sh
+python3 -B scripts/toc_local_link_candidate.py source.docx quoted.docx \
+  --source-sha256 "$SOURCE_SHA256"
+```
+
+The supported shape is one intact TOC with a local HYPERLINK around each
+title, tab and matching PAGEREF. Each bookmark must cover the full heading
+in a single body paragraph. The command adds double quotes around plain
+unquoted ASCII bookmark names in the outer instruction only. For example,
+`HYPERLINK \l _Toc100` becomes `HYPERLINK \l "_Toc100"`. It keeps every
+PAGEREF, result, style, section and bookmark. It verifies the exact XML
+delta and all parts before creating a separate file. A fully quoted input
+returns `unchanged` without writing. A conflict, split instruction, locked
+owner, hidden or unresolved style, protection marker, revision markup or
+ambiguous target holds the entire operation.
+
+This experiment has no automatic conversion hook. It cannot correct printed
+page numbers. Retain the original verdict and obtain fresh evidence on the
+new bytes in each editor. Try the same glyph positions and record missed
+clicks as well as destinations. Check again after a whole-table rebuild,
+which may regenerate every instruction. Never treat any PDF action or a
+successful command exit as proof of live editor navigation.
+
+## O. Printed headers by page within each section
+
+With the same saved document downloaded before and after a native Print,
+supply independently observed physical section starts and upper and lower
+body limits in PDF points from the top edge. The example describes four
+next-page sections on five sheets. Measure these values for each input.
+
+```sh
+python3 -B scripts/section_story_diagnostic.py before.docx print.pdf \
+  --source-sha256 "$DOCX_SHA256" --pdf-sha256 "$PRINT_SHA256" \
+  --post-pdf-docx after.docx --origin print \
+  --section-first-pages 1 2 4 5 --body-y-pt 60 730
+```
+
+The first physical page of each section starts a new count at one. The
+report keeps the expected slot, matching saved text digests, the observed
+lower-band token, and equality with the first body line separate. A
+first-page override takes priority. Turning odd/even headers off keeps
+the even slot dormant. A cache shared by two variants cannot identify which
+one was rendered. Printed lines are trimmed and NFC-normalized before
+comparison with the exact stored text digest. Complex or obscured lines may
+remain unresolved. A changed heading in the printed header can coexist with
+an old cache and an unchanged editor view.
+
+Only independently supplied page maps for next-page sections are supported.
+The input hashes and equal downloads bind the supplied files. They cannot
+authenticate an application, establish the section map, or prove an editor
+refresh. Keep the observed map, editor view, action history and private
+source files with the report. Every formal verification flag stays false.

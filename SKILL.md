@@ -223,6 +223,9 @@ before reusing native exports. Do not infer footer pages or delete a nearby titl
 When comparing an automatic TOC number with a separate ordinary bookmark,
 use the [paired link diagnostic](docs/word-web-post-native-cache-candidates.md#j-compare-ordinary-numeral-links-and-a-native-automatic-directory).
 Check the label center and each digit in the editor separately from PDF actions.
+For an authorized copy with a wrong local destination, try the
+[explicit bookmark quoting comparison](docs/word-web-post-native-cache-candidates.md#n-local-bookmark-targets-in-an-automatic-directory).
+Keep the original and repeat native checks on the new bytes.
 
 For [mapped headings](docs/word-web-post-native-cache-candidates.md#mapped-title-checks),
 compare the saved title with its own Custom XML value. A conflict holds the
@@ -255,6 +258,8 @@ from changes in their saved content. Check [section property order](docs/word-we
 and [document settings](docs/word-web-post-native-cache-candidates.md#l-document-settings-and-field-requests)
 before diagnosing a numbering mismatch. For [first and even pages](docs/word-web-post-native-cache-candidates.md#m-verify-first-and-even-pages),
 count from the start of each section. Preserve explicit disabled settings.
+Compare the [printed headers by section page](docs/word-web-post-native-cache-candidates.md#o-printed-headers-by-page-within-each-section)
+with the saved slots and editor observations using measured section starts.
 Record a document-wide field request separately from the observed refresh.
 Confirm the actual printed page separately. If the AFTER document has a corresponding PDF,
 use [PDF observations](docs/word-web-post-native-cache-candidates.md#g-optional-pdf-observations)

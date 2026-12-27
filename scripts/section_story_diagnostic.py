@@ -187,7 +187,47 @@ def _band_evidence(page, top, bottom):
                 upper_equals_first_body_line=a == b if a and b else None)
 
 
-def _print_pages(pdf, bindings, contracts, starts, bounds):
+def _word_number_starts(doc):
+    """Read explicit section starts only, without populating or inheriting a value."""
+    import re
+
+    direct = [node for sec in doc.sections for node in sec._sectPr.findall(W + "pgNumType")]
+    need(direct == list(doc._element.body.iter(W + "pgNumType")), "section_number_start_indirect")
+    starts = []
+    for section in doc.sections:
+        nodes = section._sectPr.findall(W + "pgNumType")
+        need(len(nodes) <= 1, "section_number_start_ambiguous")
+        if not nodes:
+            starts.append(None)
+            continue
+        node = nodes[0]
+        need(not len(node) and not (node.text or "").strip()
+             and all(k == W + "start" or ET.QName(k).localname != "start" for k in node.attrib),
+             "section_number_start_ambiguous")
+        value = node.get(W + "start")
+        if value is None:
+            starts.append(None)
+            continue
+        # The diagnostic supports bounded nonnegative ASCII decimal values.
+        need(re.fullmatch(r"[0-9]{1,10}", value) and int(value) < 2**31,
+             "section_number_start_unsupported")
+        starts.append(int(value))
+    return starts
+
+
+def _word_expected_variant(first, even, ordinal, start):
+    # [MS-OI29500] 2.1.294(a). Do not infer an omitted start from a
+    # footer, the physical page, or the previous section's declaration.
+    if first and ordinal == 1:
+        return "first"
+    if not even:
+        return "default"
+    if start is None:
+        return None
+    return "even" if (start + ordinal - 1) % 2 == 0 else "default"
+
+
+def _print_pages(pdf, bindings, contracts, starts, bounds, number_starts):
     """Section boundaries are supplied independently of the footer numbers."""
     import math
     from bisect import bisect_right
@@ -216,17 +256,25 @@ def _print_pages(pdf, bindings, contracts, starts, bounds):
                    "even" if bindings["even_and_odd_headers"] and ordinal % 2 == 0 else "default")
         slots = section["slots"]["header"]
         expected = slots[variant]
+        start = number_starts[index]
+        word_variant = _word_expected_variant(section["different_first_page"],
+                                              bindings["even_and_odd_headers"], ordinal, start)
         evidence = _band_evidence(page, *bounds)
         value = evidence["upper_band"]["text_sha256"]
         # All exact stored text matches are reported, including dormant slots.
         # Equal text cannot identify a renderer-selected part or prove a field update.
         hits = [v for v in VARIANTS if value and slots[v]["text_sha256"] == value]
-        relation = "unresolved"
-        if value and expected["text_characters"]:
-            relation = "match" if variant in hits else "different"
+        def relation(candidate):
+            if candidate is None or not value or not slots[candidate]["text_characters"]:
+                return "unresolved"
+            return "match" if candidate in hits else "different"
+
         pages.append(dict(physical_page=physical, section=index + 1, section_page=ordinal,
                           expected_variant=variant, expected_binding=expected["binding"],
-                          expected_cache_relation=relation, matching_saved_variants=hits, **evidence))
+                          expected_cache_relation=relation(variant), ms_word_start=start,
+                          ms_word_start_expected_variant=word_variant,
+                          ms_word_start_cache_relation=relation(word_variant),
+                          matching_saved_variants=hits, **evidence))
     return pages
 
 
@@ -266,9 +314,10 @@ def observe_print(source, pdf_path, *, source_sha, pdf_sha, post_pdf_docx, secti
             records = sections(doc, archive)
             bindings = observe_bindings(doc, archive, settings, records)
             contracts = section_contracts(doc)
+            number_starts = _word_number_starts(doc)
         with fitz.open(stream=printed, filetype="pdf") as pdf:
             need(pdf.is_pdf and len(pdf) and not pdf.needs_pass and not pdf.is_repaired, "story_print_pdf_unresolved")
-            pages = _print_pages(pdf, bindings, contracts, section_first_pages, body_y_pt)
+            pages = _print_pages(pdf, bindings, contracts, section_first_pages, body_y_pt, number_starts)
             need(not pdf.is_repaired, "story_print_pdf_unresolved")
         result.update(status="diagnostic_only", source_sha256=source_sha, pdf_sha256=pdf_sha,
                       post_pdf_docx_sha256=source_sha, origin=origin, map_origin="operator_supplied",

@@ -220,7 +220,91 @@ def literal_directory_titles(doc):
     return records
 
 
-def observe(path, expected, *, title_context=False, pdf_request=None, section_stories=False):
+def _empty_layout_paragraph(node):
+    """Only a literal empty p with at most spacing. Never skip runs, styles or controls."""
+    if node is None or node.tag != W+"p" or (node.text or "").strip():
+        return False
+    if not len(node):
+        return True
+    if len(node) != 1 or node[0].tag != W+"pPr":
+        return False
+    props = node[0]
+    return (not (props.text or "").strip() and not (props.tail or "").strip() and
+            (not len(props) or (len(props) == 1 and props[0].tag == W+"spacing"
+             and not len(props[0]) and not (props[0].text or "").strip()
+             and not (props[0].tail or "").strip())))
+
+
+def _preceding_body_boundary(p):
+    """Describe source siblings. A source break does not locate ink on a page."""
+    count = 0
+    item = p.getprevious()
+    while _empty_layout_paragraph(item):
+        count += 1
+        item = item.getprevious()
+    if item is None:
+        return "document_start", count
+    if item.tag != W+"p":
+        return "other_body_item", count
+    if item.find(W+"pPr/"+W+"sectPr") is not None:
+        return "section_end", count
+    if (len(item) == 1 and item[0].tag == W+"r" and len(item[0]) == 1
+            and item[0][0].tag == W+"br" and item[0][0].get(W+"type") == "page"
+            and not len(item[0][0]) and all(not (t.text or "").strip() for t in item.iter())):
+        return "page_break", count
+    return "other_paragraph", count
+
+
+def target_boundary_report(doc, saved, sections_seen, source_issue, pdf=None):
+    """Report position, printed label and physical page independently, by bookmark."""
+    body = doc._element.body
+    targets = {m.get(W+"name"):ancestor(m, "p") for m in body.iter(W+"bookmarkStart")}
+    by_anchor = {}
+    if pdf is not None:
+        need(pdf["origin"] in ("print", "export") and pdf["post_pdf_copy_sha256"] == pdf["docx_sha256"],
+             "target_boundary_requires_origin_and_copy")
+        by_anchor = {r["anchor"]:r for r in pdf["rows"]}
+        need(len(by_anchor) == len(pdf["rows"]) == len(saved)
+             and set(by_anchor) == {row["anchor"] for row in saved}, "target_boundary_anchors_unresolved")
+    reports = []
+    per_page = defaultdict(list)
+    for row in saved:
+        anchor, value = row["anchor"], row["cached_folio"]
+        p = targets.get(anchor)
+        need(p is not None and p.getparent() is body, "target_boundary_unresolved")
+        section = sections_seen[row["target_section"]-1]
+        boundary, count = _preceding_body_boundary(p)
+        hit = by_anchor.get(anchor)
+        issues = ([source_issue] if source_issue else []) + (hit["issues"] if hit else [])
+        page, footer = None, None
+        # No geometric attribution with a stale PDF label, a failed source audit,
+        # or a heading not independently identified in the declared body.
+        if (not source_issue and row["title"] == row["target"] and hit and hit["heading"]
+                and hit["pdf_label_matches_cache"] is True and hit["heading_candidate_count"] == 1):
+            page = hit["heading"]["page"]
+            footer = hit["footer_candidate"]
+            per_page[page].append(anchor)
+        reports.append({
+            "anchor": anchor, "target_section": section["section"], "pgNumType": section["pgNumType"],
+            "declared_section_break": section["break"], "boundary": boundary,
+            "empty_paragraphs_before": count, "directly_after_section_end": boundary == "section_end" and count == 0,
+            "cached_folio": value, "physical_page": page, "printed_footer": footer,
+            "cached_equals_physical_page": None if page is None else value == str(page),
+            "cached_equals_previous_physical_page": None if page is None or page < 2 else value == str(page-1),
+            "cached_equals_printed_footer": None if footer is None else value == footer,
+            "same_page_other_anchors": None, "issues": issues, "editor_click": None,
+        })
+    for report in reports:
+        if report["physical_page"] is not None:
+            report["same_page_other_anchors"] = [
+                other for other in per_page[report["physical_page"]] if other != report["anchor"]]
+    return {"protocol":"saved_toc_target_boundaries_v1", "rows":reports, "suggested_offset":None,
+            "same_revision_verified":False, "native_verified":False, "submission_ready":False,
+            "interactive_click_verified":False, "whole_refresh_verified":False, "printed_folios_verified":False}
+
+
+def observe(path, expected, *, title_context=False, pdf_request=None, section_stories=False,
+            target_boundaries=False):
     raw = Path(path).read_bytes()
     need(digest(raw) == expected, "source_sha256_mismatch")
     with ZipFile(BytesIO(raw)) as z:
@@ -256,6 +340,9 @@ def observe(path, expected, *, title_context=False, pdf_request=None, section_st
         if pdf_request is not None:
             from native_toc_pdf_diagnostic import inspect_pdf
             extra["pdf_observations"] = inspect_pdf(doc, rows, titles, path, expected, **pdf_request)
+    if target_boundaries:
+        extra["target_boundaries"] = target_boundary_report(
+            doc, rows, section_records, strict_issue, extra.get("pdf_observations"))
     return {"sha256": expected, "bytes": len(raw), "xml_parts": xml_parts, **extra,
             "settings": {"sha256": digest(settings_bytes),
                          "compatibility_mode": modes[0] if modes else None,
@@ -314,7 +401,7 @@ def difference(left, right):
 
 def compare(before, after, *, before_sha, after_sha, title_context=False, after_pdf=None,
             after_pdf_sha=None, pdf_origin=None, post_pdf_docx=None, pdf_body_y_pt=None,
-            section_stories=False):
+            section_stories=False, target_boundaries=False):
     result = {"protocol": "saved_toc_cache_comparison_v1", "status": "hold", "findings": [],
               "native_verified": False, "submission_ready": False, "whole_refresh_verified": False,
               "interactive_click_verified": False, "printed_folios_verified": False}
@@ -326,13 +413,16 @@ def compare(before, after, *, before_sha, after_sha, title_context=False, after_
                                pdf_origin=pdf_origin, post_pdf_docx=post_pdf_docx, pdf_body_y_pt=pdf_body_y_pt)
         result["before"] = observe(before, before_sha, title_context=title_context,
                                    section_stories=section_stories)
-        if pdf_body_y_pt is not None and post_pdf_docx is not None:
+        if target_boundaries and pdf_request is not None:
+            need(post_pdf_docx is not None and pdf_origin in ("print","export"),
+                 "target_boundary_requires_origin_and_copy")
+        if (pdf_body_y_pt is not None or target_boundaries) and post_pdf_docx is not None:
             try:
                 need(not Path(before).samefile(post_pdf_docx), "post_pdf_copy_unresolved")
             except (OSError, TypeError):
                 raise ValueError("post_pdf_copy_unresolved") from None
         result["after"] = observe(after, after_sha, title_context=title_context, pdf_request=pdf_request,
-                                  section_stories=section_stories)
+                                  section_stories=section_stories, target_boundaries=target_boundaries)
         result["comparison"] = difference(result["before"], result["after"])
         if section_stories:
             from section_story_diagnostic import compare_bindings
@@ -353,6 +443,9 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--before-sha256", required=True)
     parser.add_argument("--after-sha256", required=True)
+    parser.add_argument("--target-boundaries", action="store_true",
+                        help="Compare the AFTER target's source position with independently observed "
+                             "pages and footers. With a PDF, provide its origin and a separate post-print copy.")
     parser.add_argument("--section-stories", action="store_true",
                         help="Trace declared and inherited header/footer parts by section and variant")
     parser.add_argument("--title-context", action="store_true",
@@ -371,7 +464,7 @@ def main():
                      title_context=args.title_context, after_pdf=args.after_pdf,
                      after_pdf_sha=args.after_pdf_sha256, pdf_origin=args.pdf_origin,
                      post_pdf_docx=args.post_pdf_docx, pdf_body_y_pt=args.pdf_body_y_pt,
-                     section_stories=args.section_stories)
+                     section_stories=args.section_stories, target_boundaries=args.target_boundaries)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 2 if result["status"] == "hold" else 0
 

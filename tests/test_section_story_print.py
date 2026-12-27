@@ -51,7 +51,7 @@ class PrintedStoryTests(TestCase):
         d.save(self.src)
         shutil.copyfile(self.src,self.post)
 
-    def make_print(self, titles=("Even","Default","Even"), hidden=False, extra=False, cross=False, rotated=False):
+    def make_print(self, titles=("Even","Default","Even"), hidden=False, extra=False, cross=False, rotated=False, footer_start=10):
         with fitz.open() as pdf:
             for i,t in enumerate(titles):
                 pg = pdf.new_page(width=612,height=792)
@@ -61,7 +61,7 @@ class PrintedStoryTests(TestCase):
                     pg.insert_text((90,25),"Another private line")
                 pg.insert_text((70,120),"New title")
                 pg.insert_text((72,165),"Private paragraph never output")
-                pg.insert_text((302,750),str(i+10))
+                pg.insert_text((302,750),str(i+footer_start))
                 if rotated:
                     pg.set_rotation(90)
             pdf.save(self.pdf)
@@ -166,6 +166,103 @@ class PrintedStoryTests(TestCase):
         shutil.copyfile(self.src,self.post)
         self.make_print(rotated=True)
         self.blocked()
+
+    def set_starts(self, *starts):
+        d = Document(self.src)
+        for section, item in zip(d.sections, starts, strict=True):
+            sp = section._sectPr
+            pg = sp.find(qn("w:pgNumType"))
+            if item is None:
+                sp.remove(pg)
+            elif item == "missing":
+                del pg.attrib[qn("w:start")]
+            elif item == "foreign":
+                pg.set("start", "25")
+            elif item == "nested":
+                wrapper = node("sectPrChange")
+                wrapper.append(node("pgNumType", start="25"))
+                sp.append(wrapper)
+            elif item == "duplicate":
+                sp.append(node("pgNumType", start="25"))
+            else:
+                pg.set(qn("w:start"), item)
+        d.save(self.src)
+        shutil.copyfile(self.src, self.post)
+
+    def test_explicit_word_parity_kept_separate_from_section_ordinal(self):
+        for start in (25, 26, 0):
+            with self.subTest(start=start):
+                self.make_doc()
+                self.set_starts(str(start))
+                titles = ("Even", "Default", "Even") if start % 2 == 0 else ("Default", "Even", "Default")
+                self.make_print(titles=titles, footer_start=start)
+                pages = self.pages()
+                self.assertEqual([p["section_page"] for p in pages], [1, 2, 3])
+                self.assertEqual([p["lower_band"]["candidate"] for p in pages], [str(i+start) for i in range(3)])
+                self.assertEqual([p["expected_variant"] for p in pages], ["default", "even", "default"])
+                self.assertEqual([p["expected_cache_relation"] for p in pages],
+                                 ["different" if start % 2 == 0 else "match"] * 3)
+                self.assertEqual([p["ms_word_start"] for p in pages], [start] * 3)
+                self.assertEqual([p["ms_word_start_expected_variant"] for p in pages], [t.lower() for t in titles])
+                self.assertEqual([p["ms_word_start_cache_relation"] for p in pages], ["match"] * 3)
+
+    def test_inherited_headers_do_not_copy_the_previous_explicit_start(self):
+        self.make_doc(two=True)
+        self.set_starts("025", "26")
+        pages = self.pages(section_first_pages=[1, 2])
+        self.assertEqual([p["ms_word_start"] for p in pages], [25, 26, 26])
+        self.assertEqual([p["ms_word_start_expected_variant"] for p in pages], ["default", "even", "default"])
+        self.assertEqual([p["expected_variant"] for p in pages], ["default", "default", "even"])
+        self.assertEqual([p["lower_band"]["candidate"] for p in pages], ["10", "11", "12"])
+        self.assertEqual(pages[1]["expected_binding"], "inherited")
+        self.make_doc(two=True)
+        self.set_starts("25", "missing")
+        self.assertEqual([p["ms_word_start_expected_variant"] for p in self.pages(section_first_pages=[1, 2])],
+                         ["default", None, None])
+
+    def test_no_word_parity_from_a_printed_footer_or_missing_start(self):
+        for start in (None, "missing"):
+            for first, even, expected in [("true", "true", ["first", None, None]),
+                                          ("off", "true", [None] * 3),
+                                          ("1", "0", ["first", "default", "default"]),
+                                          ("0", "off", ["default"] * 3)]:
+                with self.subTest(start=start, first=first, even=even):
+                    self.make_doc(first=first, even=even)
+                    self.set_starts(start)
+                    pages = self.pages()
+                    self.assertEqual([p["ms_word_start"] for p in pages], [None] * 3)
+                    self.assertEqual([p["ms_word_start_expected_variant"] for p in pages], expected)
+                    for p, label in zip(pages, expected):
+                        if label is None:
+                            self.assertEqual(p["ms_word_start_cache_relation"], "unresolved")
+                        else:
+                            self.assertEqual(p["ms_word_start_cache_relation"], p["expected_cache_relation"])
+
+    def test_first_override_does_not_reset_parity_or_change_disabled_switches(self):
+        for first, even, expected in [("true", "true", ["first", "default", "even"]),
+                                      ("on", "false", ["first", "default", "default"]),
+                                      ("0", "off", ["default"] * 3), (None, None, ["default"] * 3)]:
+            with self.subTest(first=first, even=even):
+                self.make_doc(first=first, even=even)
+                self.set_starts("26")
+                self.assertEqual([p["ms_word_start_expected_variant"] for p in self.pages()], expected)
+
+    def test_ambiguous_or_unsupported_start_holds_without_fabricating_a_slot(self):
+        for bad in ("not-an-int", "", "-1", "26x", "２６", "9" * 512, "foreign", "nested", "duplicate"):
+            with self.subTest(value=bad[:18]):
+                self.make_doc()
+                self.set_starts(bad)
+                self.blocked()
+
+    def test_equal_saved_text_or_invisible_ink_cannot_identify_a_variant(self):
+        self.make_doc(identical=True)
+        self.make_print(titles=("Default",))
+        page = self.pages()[0]
+        self.assertEqual(page["matching_saved_variants"], ["default", "even"])
+        self.assertEqual(page["ms_word_start_expected_variant"], "even")
+        self.assertEqual(page["ms_word_start_cache_relation"], "match")
+        self.make_print(hidden=True)
+        self.assertEqual(self.pages()[0]["ms_word_start_cache_relation"], "unresolved")
 
     def test_real_entrypoint(self):
         script=ROOT/"scripts/section_story_diagnostic.py"

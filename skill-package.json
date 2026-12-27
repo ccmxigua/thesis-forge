@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.24-candidate-r26-local-links-and-print",
+  "version": "1.0.4-rc.25-candidate-r27-toc-boundaries",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -425,7 +425,8 @@
     "tests/test_settings_property_order.py",
     "tests/test_story_activation.py",
     "scripts/toc_local_link_candidate.py",
-    "tests/test_toc_local_link_candidate.py"
+    "tests/test_toc_local_link_candidate.py",
+    "tests/test_toc_boundary_cache.py"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",

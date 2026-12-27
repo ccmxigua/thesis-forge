@@ -257,11 +257,16 @@ header and footer to its declaring section and distinguish renumbered parts
 from changes in their saved content. Check [section property order](docs/word-web-post-native-cache-candidates.md#k-section-property-order)
 and [document settings](docs/word-web-post-native-cache-candidates.md#l-document-settings-and-field-requests)
 before diagnosing a numbering mismatch. For [first and even pages](docs/word-web-post-native-cache-candidates.md#m-verify-first-and-even-pages),
-count from the start of each section. Preserve explicit disabled settings.
+record the ISO section-page count and Word's explicit numbering start
+separately. Preserve disabled settings and check the editor and print on
+each physical page.
 Compare the [printed headers by section page](docs/word-web-post-native-cache-candidates.md#o-printed-headers-by-page-within-each-section)
 with the saved slots and editor observations using measured section starts.
 Record a document-wide field request separately from the observed refresh.
-Confirm the actual printed page separately. If the AFTER document has a corresponding PDF,
+For [targets after section or page breaks](docs/word-web-post-native-cache-candidates.md#p-check-the-position-of-a-directory-target),
+use `--target-boundaries` to compare heading positions, including multiple
+targets on a sheet. Never infer an offset or add a spacer from that report.
+If the AFTER document has a corresponding PDF,
 use [PDF observations](docs/word-web-post-native-cache-candidates.md#g-optional-pdf-observations)
 to separate printed text, page geometry, and link rectangles. Keep print and
 export results separate. In the editor check the title, whole folio center,

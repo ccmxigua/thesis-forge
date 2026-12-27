@@ -35,6 +35,8 @@ from native_toc_refresh_audit import HYPERLINK, PAGEREF, ancestor
 from toc_refresh import BLOCKED, collect_field_ranges, flatten_fields
 from uno_toc_evidence import _inside, _text_matches
 from semantic_contract import strict_json_loads
+from mapped_text_source import has_binding
+from saved_docx_guard import check_visibility
 
 XMLNS={"w":W[1:-1]}
 DOC="word/document.xml"
@@ -76,7 +78,17 @@ def evidence_binding(record,source_sha,pdf_sha,synthetic):
              and folio(row["old_folio"]) and folio(row["printed_footer"]),"page_map_row_schema_unresolved")
     need(len({r["anchor"] for r in record["rows"]})==len(record["rows"]),"page_map_anchor_duplicate")
 
-def mechanical_map(doc,archive,pdf_raw):
+def check_active_footer(root, styles):
+    """Only an active target footer may supply a PAGE result for this operation."""
+    from word_web_header_candidate import field_flag
+    need(not any(True for _ in root.iter(W+"lock")), "cache_footer_control_locked")
+    for control in root.iter(W+"fldSimple", W+"fldChar"):
+        need(not field_flag(control, "fldLock") and not field_flag(control, "dirty"),
+             "cache_footer_locked_or_dirty")
+    check_visibility(root, styles)
+
+
+def mechanical_map(doc,archive,pdf_raw,styles):
     # Reuse the existing structural scope and rendered body/folio analyzers.
     # The formal native gate remains unchanged. Here the old directory link
     # may deliberately be wrong; the map must be obtained from exact unique
@@ -89,14 +101,24 @@ def mechanical_map(doc,archive,pdf_raw):
             part=parse(archive.read(name))
             need(part.tag==W+"ftr","invalid_footer_part")
             parts[name]=part
+    need(pdf_raw.startswith(b"%PDF-"), "page_map_pdf_unresolved")
     with fitz.open(stream=pdf_raw,filetype="pdf") as pdf:
-        need(len(pdf)>0,"page_map_pdf_empty")
+        need(pdf.is_pdf and not pdf.needs_pass and not pdf.is_repaired and len(pdf)>0,
+             "page_map_pdf_unresolved")
+        need(all(page.rotation == 0 and page.rect == page.mediabox == page.cropbox
+                 and not page.rect.is_empty for page in pdf), "page_map_geometry_unresolved")
+        checked_footers=set()
         scopes=bind_pdf_scopes(pdf,rows,contracts)
         used_rows=set(); used_by_scope=defaultdict(set); seen_links=set(); page_sections={}
         observed=[]
         for row in rows:
             origin_contract=contracts[row["source_section_index"]];target_contract=contracts[row["target_section_index"]]
             fc=target_footer_contract(target_contract,parts)
+            for item in fc["footer_variants"].values():
+                name=item["part"]
+                if name not in checked_footers:
+                    check_active_footer(parts[name], styles)
+                    checked_footers.add(name)
             sid=row["toc_scope"]["scope_id"];scope=scopes[sid]
             candidates=printed_rows(pdf,row["title"],origin_contract,scope["regions"])
             need(len(candidates)==1,"map_printed_toc_row_ambiguous")
@@ -131,8 +153,9 @@ def mechanical_map(doc,archive,pdf_raw):
                 page_sections[pos]=sec
             visible_ink_region(page,box)
             band=(0,page.rect.height-bottom,page.rect.width,page.rect.height)
-            foot=[w for w in page.get_text("words") if w[1]>=band[1]]
-            need(len(foot)==1 and folio(foot[0][4]),"map_target_printed_footer_unresolved")
+            foot=[w for w in page.get_text("words") if w[3]>band[1]]
+            need(len(foot)==1 and foot[0][1]>=band[1] and folio(foot[0][4]),
+                 "map_target_printed_footer_unresolved")
             visible_ink_region(page,band)
             value=foot[0][4];fmt=fc["number_format"]
             need((fmt=="decimal" and value.isdigit()) or (fmt=="upperRoman" and value.isupper()) or
@@ -143,6 +166,7 @@ def mechanical_map(doc,archive,pdf_raw):
         need(not findings,"map_rendered_toc_scope_incomplete:"+",".join(x["code"] for x in findings))
         order=[sec for _,sec in sorted(page_sections.items())]
         need(order==sorted(order),"map_pdf_section_order_conflict")
+        need(not pdf.is_repaired,"page_map_pdf_unresolved")
     return rows,observed
 
 def field_frames(doc):
@@ -201,6 +225,97 @@ def inspect_nested_row(frame,toc,anchor):
     need(cache_node.text and folio(cache_node.text),"toc_cache_not_exact_folio")
     return p,lo,he,title_runs,tab,rs[pb:pe+1],cache_node
 
+
+def check_cache_source(archive, doc, toc):
+    """Narrow the existing post-refresh writer. Leave all other entry guards intact."""
+    from saved_docx_guard import inspect_structure, check_style_defaults
+    _, markers = inspect_structure(archive)
+    # Word may explicitly record disabled tracking on save. This writer already
+    # supported that exact state. Never enable, strip or modify a setting.
+    need(not markers or markers == ["trackRevisions"], "cache_protected_or_revised")
+    if markers:
+        flags = []
+        for name in archive.namelist():
+            if name.startswith("word/") and name.endswith(".xml"):
+                part = parse(archive.read(name))
+                flags.extend((name, flag.getparent() is part, flag)
+                             for flag in part.iter(W+"trackRevisions"))
+        need(len(flags) == 1, "cache_revision_tracking_ambiguous")
+        name, direct, flag = flags[0]
+        need(name == "word/settings.xml" and direct and not len(flag)
+             and not (flag.text or "").strip() and set(flag.attrib) == {W+"val"}
+             and flag.get(W+"val") in ("0","off","false"), "cache_revision_tracking_ambiguous")
+    styles = {s.style_id:s for s in doc.styles}
+    need(len(styles) == len(doc.styles), "ambiguous_style_ids")
+    check_style_defaults(doc.styles.element, styles)
+    body = doc._element.body
+    for ctrl in ("begin", "separator", "end"):
+        p = ancestor(toc[ctrl], "p")
+        need(p is not None, "cache_control_unbound")
+        check_visible_cache_row(p, body, styles)
+    return styles
+
+
+def check_visible_cache_row(p, body, styles):
+    owner = p.getparent()
+    if owner is not body:
+        block = owner.getparent()
+        need(owner.tag == W+"sdtContent" and block is not None and block.tag == W+"sdt"
+             and block.getparent() is body and block.findall(W+"sdtContent") == [owner]
+             and len(block.findall(W+"sdtPr")) <= 1 and not has_binding(block)
+             and not any(True for _ in block.iter(W+"lock")), "cache_control_unsupported")
+    need(not has_binding(p) and not any(True for _ in p.iter(W+"lock")), "cache_control_unsupported")
+    check_visibility(p, styles)
+
+
+def replace_result_bytes(xml, edited, changes):
+    """Locate only the bound text ends in the original stream, even for duplicate labels."""
+    from xml.parsers import expat
+    # This branch is entered after the DTD-free package and full field/row audits.
+    # Byte offsets from the namespace-aware parser prevent matching a comment,
+    # text of the same value elsewhere, or a sibling's cached number.
+    text_nodes = list(edited.iter(W+"t"))
+    lookup = {n:i for i,n in enumerate(text_nodes)}
+    wanted = {lookup[n]:(old.encode("ascii"), n.text.encode("ascii")) for n,old in changes}
+    need(len(wanted) == len(changes) and wanted, "cache_result_binding_unresolved")
+    parser = expat.ParserCreate(namespace_separator="}")
+    name = W[1:]+"t"
+    count = 0
+    active = None
+    patches = []
+    def start(tag, attrs):
+        nonlocal active, count
+        if tag == name:
+            need(active is None, "cache_nested_text_unsupported")
+            active = count
+            count += 1
+    def end(tag):
+        nonlocal active
+        if tag != name:
+            return
+        if active in wanted:
+            old, new = wanted[active]
+            hi = parser.CurrentByteIndex
+            lo = hi - len(old)
+            need(lo > 0 and xml[lo-1:hi] == b">"+old and xml[hi:hi+2] == b"</",
+                 "cache_text_literal_unresolved")
+            patches.append((lo, hi, new))
+        active = None
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    try:
+        parser.Parse(xml, True)
+    except (expat.ExpatError, LookupError, UnicodeError):
+        raise Unresolved("cache_text_offsets_unresolved") from None
+    need(count == len(text_nodes) and len(patches) == len(changes), "cache_text_offsets_unresolved")
+    result = bytearray(xml)
+    for lo,hi,new in reversed(patches):
+        result[lo:hi] = new
+    data = bytes(result)
+    need(canonical(parse(data)) == canonical(edited), "cache_text_scope_unresolved")
+    return data
+
+
 def prepare_candidate(source,pdf,receipt,destination,*,expected_source_sha256,expected_pdf_sha256,
                       expected_receipt_sha256,mode="split_hyperlinks",synthetic_fixture=False):
     source,pdf,receipt,destination=map(Path,(source,pdf,receipt,destination));temporary=None
@@ -212,6 +327,7 @@ def prepare_candidate(source,pdf,receipt,destination,*,expected_source_sha256,ex
         need(mode in {"cache_only","split_hyperlinks"},"unsupported_candidate_mode")
         need(destination.suffix.lower()==".docx" and not destination.exists() and not destination.is_symlink()
              and destination.resolve()!=source.resolve(),"destination_must_be_new")
+        need(all(x.is_file() and not x.is_symlink() for x in (source,pdf,receipt)), "source_evidence_unresolved")
         raw,pdfraw,rraw=source.read_bytes(),pdf.read_bytes(),receipt.read_bytes()
         for data,d,code in ((raw,expected_source_sha256,"source_sha256_mismatch"),
                             (pdfraw,expected_pdf_sha256,"pdf_sha256_mismatch"),
@@ -227,25 +343,36 @@ def prepare_candidate(source,pdf,receipt,destination,*,expected_source_sha256,ex
             scan_toc_stories(z)
             original=parse(z.read(DOC));doc=Document(BytesIO(raw))
             need(canonical(doc._element)==canonical(original),"document_parse_structure_changed")
-            rows,observed=mechanical_map(doc,z,pdfraw)
+            toc,frames=field_frames(doc)
+            styles = check_cache_source(z,doc,toc)
+            rows,observed=mechanical_map(doc,z,pdfraw,styles)
             need(rec["rows"]==observed,"independent_page_map_rendered_mismatch")
             need(any(x["old_folio"]!=x["printed_footer"] for x in observed),"no_observed_cache_mismatch")
-            toc,frames=field_frames(doc)
             instruction="".join(toc["instruction"])
             children=list(flatten_fields(toc["children"]))
             refs=[x for x in children if x["opcode"]=="PAGEREF"]
             need(len(refs)==len(rows) and len(children)==2*len(rows),"toc_nested_field_count_unresolved")
             need([anchor_from(PAGEREF,f) for f in refs]==[r["anchor"] for r in rows],"toc_row_anchor_order_unresolved")
+            body = doc._element.body
+            targets = {n.get(W+"name"):ancestor(n,"p") for n in body.iter(W+"bookmarkStart")}
+            changes = []
             row_paths=[];changed=[];codes=[]
             for row,proof,f in zip(rows,observed,refs):
                 anchor=row["anchor"]
                 p,lo,he,title_runs,tab,pageruns,cache=inspect_nested_row(f,toc,anchor)
                 path=p.getroottree().getpath(p)
                 need(path==row["source_row"] and cache.text==proof["old_folio"],"toc_exact_row_binding_mismatch")
+                check_visible_cache_row(p,body,styles)
+                target = targets.get(anchor)
+                need(target is not None, "cache_target_unbound")
+                check_visibility(target,styles)
                 old=copy.deepcopy(p)
                 row_paths.append((path,old))
                 codes.append("".join(f["instruction"]))
-                if cache.text!=proof["printed_footer"]:changed.append(anchor)
+                if cache.text!=proof["printed_footer"]:
+                    need(not len(cache), "cache_result_markup_unsupported")
+                    changed.append(anchor)
+                    changes.append((cache,cache.text))
                 cache.text=proof["printed_footer"]
                 if mode=="split_hyperlinks":
                     interval=list(p)[lo:he+1]
@@ -269,12 +396,16 @@ def prepare_candidate(source,pdf,receipt,destination,*,expected_source_sha256,ex
             need(canonical(clone)==canonical(original),"non_toc_document_changed")
             # Explicit second audit on the serialized new DOCX and old ZIP.
             with NamedTemporaryFile(dir=destination.parent,suffix=".docx",delete=False) as tmp:temporary=Path(tmp.name)
+            output_xml = (replace_result_bytes(z.read(DOC),doc._element,changes) if mode=="cache_only" else
+                          E.tostring(doc._element,encoding="UTF-8",xml_declaration=True,standalone=True))
             with ZipFile(temporary,"w") as out:
+                out.comment=z.comment
                 for info in z.infolist():
-                    data=E.tostring(doc._element,encoding="UTF-8",xml_declaration=True,standalone=True) if info.filename==DOC else z.read(info.filename)
+                    data=output_xml if info.filename==DOC else z.read(info.filename)
                     out.writestr(copy.copy(info),data)
             with ZipFile(temporary) as check:
-                need(check.testzip() is None and set(check.namelist())==set(z.namelist())
+                need(check.testzip() is None and check.namelist()==z.namelist() and check.comment==z.comment
+                     and check.read(DOC)==output_xml
                      and all(check.read(n)==z.read(n) for n in z.namelist() if n!=DOC),"candidate_package_changed")
         candidate_bytes = temporary.read_bytes()
         after=Document(BytesIO(candidate_bytes))
@@ -296,11 +427,15 @@ def prepare_candidate(source,pdf,receipt,destination,*,expected_source_sha256,ex
                 need([x.get(W+"anchor") for x in p.findall(W+"hyperlink")]==[row["anchor"]]*2,
                      "candidate_explicit_link_binding_changed")
         for path,sha in ((source,expected_source_sha256),(pdf,expected_pdf_sha256),(receipt,expected_receipt_sha256)):
+            need(path.is_file() and not path.is_symlink(), "source_evidence_changed_during_generation")
             checked_sha(path.read_bytes(),sha,"source_evidence_changed_during_generation")
-        data=temporary.read_bytes();os.link(temporary,destination)
+        data=temporary.read_bytes()
+        need(data==candidate_bytes,"serialized_candidate_changed_during_review")
+        os.link(temporary,destination)
         result.update(status="candidate_requires_native_review",mode=mode,source_sha256=expected_source_sha256,
              pdf_sha256=expected_pdf_sha256,receipt_sha256=expected_receipt_sha256,candidate_sha256=digest(data),
              candidate_bytes=len(data),candidate_crc32=f"{zlib.crc32(data):08x}",
+             cache_text_bytes_only=(mode=="cache_only"),cache_text_byte_edits=len(changes) if mode=="cache_only" else None,
              exact_mechanical_page_map=True,rows=observed,changed_anchors=changed,changed_package_members=[DOC],
              required_followups=["open and compare all pages and printed page labels on exact candidate in required native editors",
                "test each title and number link to unique heading after open/save/reopen",

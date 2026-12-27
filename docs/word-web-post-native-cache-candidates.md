@@ -127,6 +127,19 @@ no longer satisfies the strict terminator-specific nested field representation.
 
 `cache_only` preserves the entire nested field representation and changes
 only the exact independently validated incorrect cached PAGEREF text.
+For this mode the writer binds each text node to the original XML byte
+positions, reparses the edited part and verifies every other member.
+The receipt records the number of changed results. XML comments, a byte
+order mark and equal numbers elsewhere retain their original bytes.
+Encoded or ambiguous result tokens hold. The ZIP container may be recompressed.
+
+Both modes require readable, unrepaired PDF pages with matching geometry.
+A word crossing into the footer band prevents attribution. Check each
+active PAGE footer for visibility, field locks and pending updates, including
+inherited styles and locked controls. Preserve dormant definitions. A lone
+explicit disabled tracking flag in the original settings remains unchanged.
+Active tracking, revision markup, permission ranges and protection hold.
+
 `split_hyperlinks` additionally replaces the supported native-generated
 per-row nested HYPERLINK wrapper with two explicit internal hyperlink
 wrappers: one carrying the unchanged title runs, and one carrying the full
@@ -626,11 +639,14 @@ that section, printed footer, expected header slot, visible header and
 the source of the observation. Leave the page within its section unresolved
 if the boundary is ambiguous, including a section change within a page.
 
-Apply the [Microsoft odd/even rule](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.evenandoddheaders)
-with an independent count starting at one in every section. On its first
-page, [a separate first page](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.titlepage)
-takes precedence. That page still counts. The printed number and physical
-page number do not control the count.
+Use the [ISO section-page rule](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.evenandoddheaders)
+to count from one in every section. Record a second expectation using
+[Microsoft's Word implementation note, 2.1.294(a)](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/e9535962-4cf3-4279-9367-637241e4b195).
+Word uses the parent section's explicit `pgNumType/@w:start` to determine
+the first page's parity. For both comparisons, a
+[separate first page](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.titlepage)
+takes precedence. It still counts. Preserve disabled switches. The table
+shows ISO expectations for a three-page section.
 
 | Section page | Example footer | Odd/even on | Both options on | Both options off |
 | --- | --- | --- | --- | --- |
@@ -638,8 +654,19 @@ page number do not control the count.
 | 2 | 11 | even | even | default |
 | 3 | 12 | default | default | default |
 
-These are expected slots. Confirm the heading visible in the editor and
-the header in its Print PDF separately. An enabled slot can be inherited
+With a start of 10, the Word expectation with odd/even enabled is even,
+default, even. With both options enabled it is first, default, even.
+Compare the editor and its Print PDF on the same physical pages. In an
+anonymous single-section Word for the web comparison, only the explicit
+start changed. First-page override was off and odd/even was on.
+
+| Start | Footer labels in both views | ISO | Word expectation | Editor | Print |
+| --- | --- | --- | --- | --- | --- |
+| 25 | 25, 26, 27 | default, even, default | default, even, default | default, even, default | default, even, default |
+| 26 | 26, 27, 28 | default, even, default | even, default, even | default, default, even | even, default, even |
+
+The discrepancy on the first sheet remains open. Check each target editor,
+version and output route separately. An enabled slot can be inherited
 or empty. Never fill in a missing observation from a cached field. Keep
 the editor, revision hashes, print source and explicit recalculation history
 with the observation. A successful structure check leaves native acceptance
@@ -698,9 +725,16 @@ python3 -B scripts/section_story_diagnostic.py before.docx print.pdf \
   --section-first-pages 1 2 4 5 --body-y-pt 60 730
 ```
 
-The first physical page of each section starts a new count at one. The
-report keeps the expected slot, matching saved text digests, the observed
-lower-band token, and equality with the first body line separate. A
+The ISO fields `expected_variant` and `expected_cache_relation` use a
+fresh count from one within each section. The separate `ms_word_start`,
+`ms_word_start_expected_variant` and `ms_word_start_cache_relation` fields
+use the explicit starting value when present. The diagnostic supports
+one to ten ASCII decimal digits below 2³¹. With no explicit start, any
+comparison that requires its parity remains unresolved. Do not infer it
+from a previous section, a physical page or a printed footer.
+
+The report keeps matching saved text digests, the observed lower-band
+token, and equality with the first body line independent. A
 first-page override takes priority. Turning odd/even headers off keeps
 the even slot dormant. A cache shared by two variants cannot identify which
 one was rendered. Printed lines are trimmed and NFC-normalized before
@@ -713,3 +747,41 @@ The input hashes and equal downloads bind the supplied files. They cannot
 authenticate an application, establish the section map, or prove an editor
 refresh. Keep the observed map, editor view, action history and private
 source files with the report. Every formal verification flag stays false.
+
+## P. Check the position of a directory target
+
+For each saved bookmark, inspect the paragraph immediately before the
+heading. Add `--target-boundaries` to the paired comparison to record the
+preceding section end, a standalone page break, or another body item. The
+report counts intervening plain empty paragraphs separately. A styled
+paragraph, a control and an inline break have distinct layout effects.
+The XML alone cannot locate the heading on a printed page.
+
+```sh
+python3 -B scripts/native_toc_cache_diagnostic.py earlier.docx saved.docx \
+  --before-sha256 "$EARLIER_SHA256" --after-sha256 "$SAVED_SHA256" \
+  --target-boundaries --section-stories --after-pdf print.pdf \
+  --after-pdf-sha256 "$PRINT_SHA256" --pdf-origin print \
+  --post-pdf-docx second-download.docx
+```
+
+With a PDF, supply its origin and an independent download with exactly the
+same bytes as the saved document. Use `export` for a separate export path.
+Check the declared body geometry, a unique printed title and visible footer.
+When a title, row, source binding or label is unresolved, leave the page
+unassigned. A missing footer stays unknown even if the page is known.
+Review `same_page_other_anchors` alongside the comparisons with the actual
+footer, physical page and preceding physical page. A PDF link landing
+outside the title rectangle remains a finding. Test editor clicks separately.
+
+In one five-page Word for the web experiment, three headings immediately
+after section breaks appeared on sheets 2, 4 and 5. The automatic directory
+showed 1, 3 and 4 with both continuous and restarted numbering. A second
+heading on sheet 4 showed 4 while the first showed 3. A plain empty paragraph
+with exact one-twip spacing before each first heading produced 2, 4 and 5
+but shifted the title and following line down by 8.25 points. The restarted
+print labels remained VII, 25 and 26. A verified result-only copy retained
+those labels through saving and reopening. Rebuilding the directory again
+produced 1, 3 and 4. These observations describe the controlled files.
+Never derive a page offset, insert spacer paragraphs, change a restart
+or edit school styles on this evidence. Keep the failed refresh on hold.

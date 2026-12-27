@@ -65,6 +65,41 @@ validation step. Output status `candidate_requires_native_review`
 `hold` (exit 2) means an unsupported scope or integrity problem, and no new
 output is published. An existing destination is never overwritten.
 
+## Anonymous Heading 1 comparison
+
+On a new anonymous pre-TOC specimen only, compare a named built-in heading
+with the equivalent numeric heading level. Use a different empty output
+path for each run. Keep a copy of the input and its hash.
+
+```sh
+python3 -B scripts/word_web_header_candidate.py anonymous.docx named.docx \
+  --source-sha256 "$SOURCE_SHA256" --body-start-section 3
+python3 -B scripts/word_web_header_candidate.py anonymous.docx level.docx \
+  --source-sha256 "$SOURCE_SHA256" --body-start-section 3 \
+  --anonymous-heading-one-number
+```
+
+Use the independently confirmed body start. The example starts at section
+three. The switch requires one unambiguous built-in Heading 1, with the
+literal instruction ` STYLEREF "Heading 1" ` in one complex field. It
+changes the operand to ` STYLEREF 1 ` only in newly created default
+chapter headers. Here 1 means the built-in heading level. Never substitute
+an internal style ID for a style name. A custom style needs a separate
+control with an unambiguous display name.
+
+The switch rejects a school specification, automatic field updates,
+linked styles, external relationships, other dynamic stories outside
+the supported PAGE footers, protection and revisions. The
+`operand_control` receipt binds the old and new bytes for each changed
+part. Recheck the actual styles in each downloaded revision.
+
+A level operand can fix an undefined style in printed headers while the
+editor still displays the old chapter name. A saved copy can even store
+the last title in both chapters. Test an actual title edit and compare
+each chapter in the live view, the saved file, Print, Export and the
+reopened editor. Keep every unresolved or contradictory observation.
+This experiment leaves all release gates in force.
+
 ## What is preserved
 
 - Original front matter sections, content and anchors are immutable; active

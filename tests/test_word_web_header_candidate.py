@@ -205,4 +205,149 @@ class HeaderCandidateTests(unittest.TestCase):
         self.assertEqual(b.read_bytes(),b'KEEP')
         raw=a.read_bytes();self.assertEqual(status(a,a)['status'],'hold');self.assertEqual(a.read_bytes(),raw)
 
+
+class HeadingNumberControlTests(unittest.TestCase):
+    """One operand only on the new active chapters of an anonymous control."""
+    named = ' STYLEREF "Heading 1" '
+    numbered = ' STYLEREF 1 '
+
+    def fixture(self, *, code=None, **opts):
+        td=tempfile.TemporaryDirectory();self.addCleanup(td.cleanup)
+        a,b=Path(td.name)/'source.docx',Path(td.name)/'probe.docx'
+        make_source(a,complex_header=True,**opts)
+        doc=Document(a)
+        node=doc.sections[-1].header._element.xpath('.//w:instrText')[0]
+        node.text=self.named if code is None else code
+        node.set('{http://www.w3.org/XML/1998/namespace}space','preserve')
+        doc.save(a)
+        return a,b
+
+    def run_probe(self,a,b,**opts):
+        from word_web_header_candidate import prepare_candidate
+        return prepare_candidate(a,b,body_start_section=3,
+                                 expected_sha256=hashlib.sha256(a.read_bytes()).hexdigest(),
+                                 anonymous_heading_one_number=opts.pop('mode',True),**opts)
+
+    def reject(self,a,b,**opts):
+        original=a.read_bytes()
+        result=self.run_probe(a,b,**opts)
+        self.assertEqual(result['status'],'hold',result)
+        self.assertTrue(result['findings'])
+        self.assertFalse(result['native_verified'] or result['submission_ready'] or b.exists())
+        self.assertEqual(a.read_bytes(),original)
+        return result['findings']
+
+    def test_delta_bound_to_new_chapter_parts_only(self):
+        a,b=self.fixture()
+        normal=a.with_name('normal.docx')
+        original=a.read_bytes()
+        first=status(a,normal)
+        self.assertEqual(first['status'],'candidate_requires_native_review',first)
+        self.assertNotIn('operand_control',first)
+        result=self.run_probe(a,b)
+        self.assertEqual(result['status'],'candidate_requires_native_review',result)
+        self.assertFalse(result['native_verified'] or result['submission_ready'] or result['toc_repair'])
+        self.assertEqual(a.read_bytes(),original)
+        control=result['operand_control']
+        self.assertEqual(control['before'],self.named)
+        self.assertEqual(control['after'],self.numbered)
+        self.assertTrue(control['anonymous_only'])
+        self.assertEqual(result['school_section_plan_status'],'not_supplied_diagnostic_candidate_only')
+        active={str(s.header.part.partname)[1:] for s in Document(b).sections[2:]}
+        self.assertEqual(len(active),2)
+        self.assertEqual(active,set(result['new_members']))
+        self.assertEqual(active,set(control['parts']))
+        with ZipFile(normal) as prev, ZipFile(b) as test, ZipFile(a) as source:
+            self.assertEqual(prev.namelist(),test.namelist())
+            self.assertEqual(test.read('word/header1.xml'),source.read('word/header1.xml'))
+            for n in prev.namelist():
+                old,new=prev.read(n),test.read(n)
+                if n not in active:
+                    self.assertEqual(new,old,n)
+                    continue
+                self.assertEqual(old.count(self.named.encode()),1)
+                self.assertEqual(new,old.replace(self.named.encode(),self.numbered.encode()),n)
+                self.assertEqual(control['parts'][n],{
+                    'before_sha256':hashlib.sha256(old).hexdigest(),
+                    'after_sha256':hashlib.sha256(new).hexdigest()})
+
+    def test_refuses_wrong_argument_type_alias_and_school_spec(self):
+        a,b=self.fixture()
+        for mode in (1,'true',None):
+            with self.subTest(mode=mode):self.reject(a,b,mode=mode)
+        spec=a.with_suffix('.json');spec.write_bytes(b'{}')
+        self.assertIn('anonymous_operand_school_scope',self.reject(a,b,format_spec=spec,
+                      expected_format_spec_sha256=hashlib.sha256(spec.read_bytes()).hexdigest()))
+        alias=a.with_name('alias.docx');alias.symlink_to(a)
+        self.assertIn('anonymous_operand_source_alias',self.reject(alias,b))
+
+    def test_rejects_unknown_instruction_semantics(self):
+        for code in (self.numbered,' STYLEREF "Heading 1" \\l ',' STYLEREF "Heading 1" \\* MERGEFORMAT ',
+                     ' STYLEREF "Heading 1" \\p '):
+            with self.subTest(code=code):self.reject(*self.fixture(code=code))
+        self.reject(*self.fixture(code=' STYLEREF "Anonymous chapters" ',custom=True))
+        self.reject(*self.fixture(odd_even=True))
+
+    def test_rejects_ambiguous_style_id_alias_or_outline(self):
+        for problem in ('custom','outline','duplicate','numeric_id','numeric_alias','name_alias','another_level_zero','auto_style'):
+            with self.subTest(problem=problem):
+                a,b=self.fixture()
+                doc=Document(a);h=doc.styles['Heading 1'].element;other=doc.styles['Heading 2'].element
+                if problem=='custom': h.set(Q('customStyle'),'true')
+                if problem=='auto_style':h.append(E.Element(Q('autoRedefine')))
+                if problem=='outline': h.xpath('./w:pPr/w:outlineLvl')[0].set(Q('val'),'1')
+                if problem=='duplicate': h.append(E.Element(Q('name'),{Q('val'):'Other'}))
+                if problem=='numeric_id':other.set(Q('styleId'),'1')
+                if problem.endswith('_alias'):
+                    other.append(E.Element(Q('aliases'),{Q('val'):'X, 1' if problem=='numeric_alias' else 'X, HeaDing 1'}))
+                if problem=='another_level_zero':other.xpath('./w:pPr/w:outlineLvl')[0].set(Q('val'),'0')
+                doc.save(a)
+                self.reject(a,b)
+
+    def test_refuses_split_revision_dirty_protection_and_additional_fields(self):
+        for case in ('split','protection_zero','dirty','lock','tracking_zero','body_field','header_comment'):
+            with self.subTest(case=case):
+                a,b=self.fixture()
+                doc=Document(a);hdr=doc.sections[-1].header._element
+                if case=='split':
+                    node=hdr.xpath('.//w:instrText')[0];node.text=' STYLEREF '
+                    r=OxmlElement('w:r');j=OxmlElement('w:instrText');j.text='"Heading 1" ';r.append(j)
+                    node.getparent().addnext(r)
+                if case=='dirty':hdr.xpath('.//w:fldChar')[0].set(Q('dirty'),'1')
+                if case=='lock':hdr.xpath('.//w:fldChar')[0].set(Q('fldLock'),'1')
+                if case=='protection_zero':doc.settings.element.append(E.Element(Q('documentProtection'),{Q('enforcement'):'0'}))
+                if case=='tracking_zero':doc.settings.element.append(E.Element(Q('trackRevisions'),{Q('val'):'0'}))
+                if case=='body_field':field(doc.paragraphs[0],' TOC \\o "1-3" ','Example')
+                if case=='header_comment':hdr.xpath('.//w:instrText')[0].append(E.Comment('ambiguous'))
+                doc.save(a)
+                self.reject(a,b)
+
+    def test_does_not_rebind_automatic_style_updates_or_linked_templates(self):
+        for flag in ('updateFields','linkStyles'):
+            with self.subTest(setting=flag):
+                a,b=self.fixture()
+                d=Document(a)
+                d.settings.element.append(E.Element(Q(flag),{Q('val'):'true'}))
+                d.save(a)
+                self.reject(a,b)
+
+    def test_never_clobbers_a_preexisting_numeric_target(self):
+        a,b=self.fixture()
+        b.write_bytes(b'keep')
+        self.assertEqual(self.run_probe(a,b)['status'],'hold')
+        self.assertEqual(b.read_bytes(),b'keep')
+        self.assertEqual(self.run_probe(a,a)['status'],'hold')
+
+    def test_cli_switch_is_explicit(self):
+        import subprocess
+        a,b=self.fixture()
+        proc=subprocess.run([sys.executable,'-B',str(Path(__file__).resolve().parents[1]/'scripts'/'word_web_header_candidate.py'),
+                             str(a),str(b),'--source-sha256',hashlib.sha256(a.read_bytes()).hexdigest(),
+                             '--body-start-section','3','--anonymous-heading-one-number'],capture_output=True)
+        self.assertEqual(proc.returncode,0,proc.stderr.decode())
+        r=json.loads(proc.stdout)
+        self.assertEqual(r['candidate_sha256'],hashlib.sha256(b.read_bytes()).hexdigest())
+        self.assertTrue(r['operand_control']['anonymous_only'])
+        self.assertFalse(r['submission_ready'] or r['native_verified'])
+
 if __name__=='__main__':unittest.main()

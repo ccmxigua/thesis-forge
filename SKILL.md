@@ -280,6 +280,8 @@ separately. Preserve disabled settings and check the editor and print on
 each physical page.
 Compare the [printed headers by section page](docs/word-web-post-native-cache-candidates.md#o-printed-headers-by-page-within-each-section)
 with the saved slots and editor observations using measured section starts.
+For plain chapter headers add `--chapter-start-section` to compare the
+saved and printed results independently with each source heading.
 Record a document-wide field request separately from the observed refresh.
 For [targets after section or page breaks](docs/word-web-post-native-cache-candidates.md#p-check-the-position-of-a-directory-target),
 use `--target-boundaries` to compare heading positions, including multiple
@@ -303,6 +305,9 @@ For anonymous pre-TOC controls only, the [chapter STYLEREF experiment](docs/word
 uses distinct derived heading styles in a new copy. Record immediate editor,
 saved field cache, reopened editor and print observations separately. Keep
 school-bound styles and every native gate unchanged.
+Use the [anonymous Heading 1 comparison](docs/word-web-header-candidate.md#anonymous-heading-1-comparison)
+only on new pre-TOC controls. The numeric operand selects a built-in
+heading level. Never infer it from a saved internal style ID.
 
 For native acceptance, read `references/wps-native-acceptance.md` before any
 upload or edit. Import real observations with `native_acceptance.py record`.

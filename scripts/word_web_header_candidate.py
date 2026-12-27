@@ -330,7 +330,93 @@ def analyze(source,raw,z,body_start_section):
              and not effective_pflag(prior,"keepNext",styles,default_style),"preceding_boundary_host_unsafe")
     return doc,body,sections,rels,relmap,d,heads,dynamic,source_evidence
 
-def prepare_candidate(source,destination,*,expected_sha256,body_start_section,format_spec=None,expected_format_spec_sha256=None):
+
+NAMED_HEADING_ONE = ' STYLEREF "Heading 1" '
+NUMBERED_HEADING_ONE = ' STYLEREF 1 '
+
+
+def check_heading_one_definitions(root):
+    """Only an explicit, unique built-in first level and no competing token."""
+    need(root.tag == Q("styles"), "anonymous_operand_styles_missing")
+    targets = []
+    for style in root.findall(Q("style")):
+        sid = style.get(Q("styleId"), "")
+        names = style.xpath("./w:name/@w:val", namespaces=N)
+        aliases = [item for group in style.xpath("./w:aliases/@w:val", namespaces=N)
+                   for item in group.split(",")]
+        is_target = sid == "Heading1"
+        if is_target:
+            need(style.get(Q("type")) == "paragraph" and not field_flag(style, "customStyle")
+                 and names == ["heading 1"] and len(style.findall(Q("name"))) == 1
+                 and style.find(Q("autoRedefine")) is None
+                 and len(style.findall(Q("pPr"))) == 1
+                 and style.xpath("./w:pPr/w:outlineLvl/@w:val", namespaces=N) == ["0"],
+                 "anonymous_operand_builtin_heading_required")
+            targets.append(style)
+        else:
+            need(not style.xpath("./w:pPr/w:outlineLvl[@w:val='0']", namespaces=N),
+                 "anonymous_operand_ambiguous_outline")
+        tokens = aliases if is_target else [sid, *names, *aliases]
+        need(not any("".join(t.split()).casefold() in {"heading1", "1"} for t in tokens),
+             "anonymous_operand_ambiguous_identifier")
+    need(len(targets) == 1, "anonymous_operand_builtin_heading_required")
+
+
+def heading_one_scope(z, dynamic, before):
+    """Synthetic pre-TOC split only. Never repurpose an existing story."""
+    from saved_docx_guard import inspect_structure
+    from native_toc_folio_gate import footer_identity
+
+    inspect_structure(z, for_write=True)
+    settings = parse(z.read("word/settings.xml"))
+    need(not val(settings.find(Q("updateFields"))) and settings.find(Q("linkStyles")) is None,
+         "anonymous_operand_automatic_update")
+    part = dynamic["default"]
+    need(set(dynamic) == {"default"} and not before["sections"][-1]["evenAndOdd"]
+         and part["style"] == "Heading1" and part["instruction"] == NAMED_HEADING_ONE,
+         "anonymous_operand_expected_named_heading_one")
+    for name in z.namelist():
+        if name.endswith(".rels"):
+            need(not any(r.get("TargetMode") == "External" for r in parse(z.read(name))),
+                 "anonymous_operand_external_relationship")
+        if not name.startswith("word/") or not name.endswith(".xml"):
+            continue
+        root = parse(z.read(name))
+        if name in ("word/styles.xml", "word/stylesWithEffects.xml"):
+            check_heading_one_definitions(root)
+        elif name == "word/document.xml":
+            need(not root.xpath(".//w:outlineLvl|.//w:sdt|.//w:hyperlink", namespaces=N),
+                 "anonymous_operand_body_scope")
+        if name == part["name"]:
+            continue
+        if re.fullmatch(r"word/footer[0-9]+\.xml", name) and has_fields(root):
+            footer_identity(root)
+        else:
+            need(not has_fields(root), "anonymous_operand_additional_field")
+    return {"anonymous_only": True, "before": NAMED_HEADING_ONE, "after": NUMBERED_HEADING_ONE,
+            "source_part": part["name"], "parts": {}}
+
+
+def number_heading_one(raw, styles):
+    """Replace one literal, then prove byte reversibility and re-resolve the field."""
+    root, code, sid, mode, _ = dynamic_partition(raw, styles)
+    nodes = list(root.iter(Q("instrText")))
+    old, new = NAMED_HEADING_ONE.encode(), NUMBERED_HEADING_ONE.encode()
+    need(len(nodes) == 1 and not len(nodes[0]) and code == NAMED_HEADING_ONE
+         and nodes[0].get("{http://www.w3.org/XML/1998/namespace}space") == "preserve"
+         and raw.count(old) == 1 and new not in raw,
+         "anonymous_operand_one_literal_required")
+    updated = raw.replace(old, new, 1)
+    nodes[0].text = NUMBERED_HEADING_ONE
+    checked, instruction, new_sid, new_mode, _ = dynamic_partition(updated, styles)
+    need((sid, mode) == (new_sid, new_mode) == ("Heading1", "first")
+         and instruction == NUMBERED_HEADING_ONE and same(root, checked)
+         and updated.replace(new, old, 1) == raw, "anonymous_operand_delta_unresolved")
+    return updated
+
+
+def prepare_candidate(source,destination,*,expected_sha256,body_start_section,format_spec=None,expected_format_spec_sha256=None,
+                      anonymous_heading_one_number=False):
     source,destination=Path(source),Path(destination)
     result={"protocol":"word_web_section_local_styleref_candidate_v1","status":"hold","native_verified":False,
             "submission_ready":False,"toc_repair":False,"requires_section_plan_recompile":True,"school_section_plan_status":"not_supplied_diagnostic_candidate_only","findings":[]}
@@ -339,6 +425,10 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
         need(source.is_file() and source.suffix.lower()==".docx" and destination.suffix.lower()==".docx", "docx_paths_required")
         need(source.resolve()!=destination.resolve() and not destination.exists() and not destination.is_symlink(),"destination_must_be_new")
         raw=source.read_bytes();need(re.fullmatch(r"[a-f0-9]{64}",expected_sha256 or "") and digest(raw)==expected_sha256,"source_sha256_mismatch")
+        need(type(anonymous_heading_one_number) is bool, "anonymous_operand_option_invalid")
+        if anonymous_heading_one_number:
+            need(format_spec is None and expected_format_spec_sha256 is None, "anonymous_operand_school_scope")
+            need(not source.is_symlink(), "anonymous_operand_source_alias")
         spec=None
         need((format_spec is None)==(expected_format_spec_sha256 is None),"paired_format_spec_binding_required")
         if format_spec is not None:
@@ -351,6 +441,7 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
             require_unambiguous_school_boundary_authority(spec)
         with ZipFile(BytesIO(raw)) as z:
             doc,body,secs,rels,relmap,d,heads,dynamic,before=analyze(source,raw,z,body_start_section)
+            control = heading_one_scope(z, dynamic, before) if anonymous_heading_one_number else None
             original_count=len(z.namelist())
             if spec is not None:
                 plan=compile_section_plan(spec,before)
@@ -374,7 +465,10 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
                 rid=f"rId{k}";used.add(rid)
                 E.SubElement(rels,f"{{{P}}}Relationship",Id=rid,Type=f"{R}/header",Target=f"header{n}.xml")
                 E.SubElement(content,f"{{{C}}}Override",PartName="/"+name,ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml")
-                new[name]=cache(raw,title,d.styles)
+                cached = cache(raw,title,d.styles)
+                new[name] = cached if control is None else number_heading_one(cached, d.styles)
+                if control is not None:
+                    control["parts"][name] = {"before_sha256": digest(cached), "after_sha256": digest(new[name])}
                 return rid
             bindings=[{v:fresh_header(x["raw"],title) for v,x in dynamic.items()} for title in titles]
             def local_section(i):
@@ -413,6 +507,15 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
             with ZipFile(temp) as check:
                 need(check.comment==z.comment and check.testzip() is None and set(check.namelist())==set(z.namelist())|set(new),"candidate_zip_integrity_failed")
                 need(all(check.read(n)==z.read(n) for n in z.namelist() if n not in updates),"unapproved_package_member_change")
+                if control is not None:
+                    need(len(new) == len(heads) and all(check.read(n) == data for n, data in new.items()),
+                         "anonymous_operand_output_unverified")
+                    saved_rels = {r.get("Id"): r for r in parse(check.read("word/_rels/document.xml.rels"))}
+                    saved_body = parse(check.read("word/document.xml")).find(Q("body"))
+                    saved_chapters = header_write_sections(saved_body)[-len(heads):]
+                    selected = [story(check, saved_rels, refs(sec, "header")["default"], "header")
+                                for sec in saved_chapters]
+                    need(selected == list(new), "anonymous_operand_header_binding")
         after=inspect_docx(temp)
         need(not after["findings"] and after["section_count"]==len(before["sections"])+len(heads)-1,"candidate_section_audit_failed")
         # Compare every prior section and every nonheader story to the input.
@@ -443,6 +546,10 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
                         "edit a chapter title and verify original dynamic field still evaluates correctly",
                         "native TOC whole refresh and cached page values must be independently reverified; no repair claimed",
                         "reject any missing/wrong header, footer, link, or changed pagination in Word and WPS"])
+        if control is not None:
+            result["operand_control"] = control
+            result["required_native_checks"].append(
+                "Compare matching paper Print, editing view, saved cache and reopen after a real heading change")
     except (Hold,Unresolved,BadZipFile,PackageNotFoundError,ValueError,KeyError,TypeError,IndexError,AttributeError,OSError,E.XMLSyntaxError) as exc:
         result["findings"]=[str(exc) or exc.__class__.__name__]
     finally:
@@ -450,13 +557,16 @@ def prepare_candidate(source,destination,*,expected_sha256,body_start_section,fo
     return result
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument("source",type=Path);p.add_argument("candidate",type=Path)
     p.add_argument("--source-sha256",required=True);p.add_argument("--body-start-section",type=int,required=True)
     p.add_argument("--format-spec",type=Path,help="exact previously accepted format spec; recommended for school-bound preparation")
     p.add_argument("--format-spec-sha256",help="required with --format-spec; binds the same rule set before and after")
+    p.add_argument("--anonymous-heading-one-number",action="store_true",
+                   help="anonymous pre-TOC probe only: use STYLEREF 1 in newly created Heading 1 chapter stories")
     a=p.parse_args();r=prepare_candidate(a.source,a.candidate,expected_sha256=a.source_sha256,body_start_section=a.body_start_section,
-                                     format_spec=a.format_spec,expected_format_spec_sha256=a.format_spec_sha256)
+                                     format_spec=a.format_spec,expected_format_spec_sha256=a.format_spec_sha256,
+                                     anonymous_heading_one_number=a.anonymous_heading_one_number)
     print(json.dumps(r,ensure_ascii=False,indent=2))
     return 0 if r["status"]=="candidate_requires_native_review" else 2
 

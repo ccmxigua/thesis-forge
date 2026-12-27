@@ -874,6 +874,35 @@ authenticate an application, establish the section map, or prove an editor
 refresh. Keep the observed map, editor view, action history and private
 source files with the report. Every formal verification flag stays false.
 
+### Compare both header results with the source chapter
+
+For a plain, section-local STYLEREF layout add the one-based
+`--chapter-start-section` to the same Print diagnostic. A separate
+six-page example has chapters beginning on physical pages three and five.
+
+```sh
+python3 -B scripts/section_story_diagnostic.py before.docx print.pdf \
+  --source-sha256 "$DOCX_SHA256" --pdf-sha256 "$PRINT_SHA256" \
+  --post-pdf-docx after.docx --origin print \
+  --section-first-pages 1 2 3 5 --body-y-pt 56 698 --chapter-start-section 3
+```
+
+The optional check requires at least two consecutive terminal chapters.
+Each must begin with one plain, unique source heading and own a distinct
+default header containing only the matching STYLEREF. Inherited headers,
+first or even chapter variants, ambiguous styles, unbound operands and
+unsupported title markup hold. Protected downloads remain read-only.
+
+`chapter_cache.sections` checks the exact stored result against the
+body heading. `chapter_cache.pages` compares each printed upper band
+with that heading after trimming and NFC normalization. Both comparisons
+use digests. A match to another section identifies a misplaced title.
+A stale cache, a different printed title or an unresolved printed line
+returns `hold` and exit code 2. This also catches identical error text
+in both results. A complete match returns `diagnostic_only`. The supplied
+page map, editor refresh and live chapter linkage remain unverified.
+Keep native Export files in their separate inventory.
+
 ## P. Check the position of a directory target
 
 For each saved bookmark, inspect the paragraph immediately before the

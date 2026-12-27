@@ -274,3 +274,157 @@ class PrintedStoryTests(TestCase):
         self.assertEqual(json.loads(r.stdout),self.call())
         policy=json.loads((ROOT/"skill-package.json").read_text())
         self.assertEqual(policy["entrypoints"]["section_story_diagnostic"],"scripts/section_story_diagnostic.py")
+
+    def make_chapters(self, caches=("New title","Other chapter"), *, code=' STYLEREF "Heading 1" ',
+                      inherited=False, duplicate=False, additional=False, dirty=False, protection=False):
+        d=Document()
+        if protection:
+            d.settings.element.append(node("documentProtection",enforcement="0"))
+        for i,title in enumerate(("New title","New title" if duplicate else "Other chapter")):
+            s=d.add_section(WD_SECTION_START.NEW_PAGE) if i else d.sections[0]
+            d.add_heading(title,1)
+            d.add_paragraph("Private paragraph "+str(i))
+            if additional and not i:
+                d.add_heading("Unexpected second match",1)
+            if inherited and i:
+                continue
+            s.header.is_linked_to_previous=False
+            p=s.header.paragraphs[0]
+            field(p,code,caches[i])
+            if dirty and i:
+                p._p.xpath('.//w:fldChar')[0].set(qn('w:dirty'),'true')
+        d.save(self.src)
+        shutil.copyfile(self.src,self.post)
+
+    def chapter_observation(self, **opts):
+        r=self.call(section_first_pages=[1,3],chapter_start_section=opts.pop("start",1),**opts)
+        self.assertNotIn("Other chapter",json.dumps(r))
+        self.assertNotIn("Unexpected second match",json.dumps(r))
+        return r
+
+    def test_chapter_relations_require_explicit_opt_in(self):
+        self.make_chapters()
+        self.make_print(titles=("New title","New title","Other chapter"))
+        self.assertNotIn("chapter_cache",self.call(section_first_pages=[1,3]))
+        r=self.chapter_observation()
+        self.assertEqual(r["status"],"diagnostic_only",r)
+        report=r["chapter_cache"]
+        self.assertEqual(report["chapter_start_section"],1)
+        self.assertEqual([x["cache_relation"] for x in report["sections"]],["match"]*2)
+        self.assertEqual([x["printed_title_relation"] for x in report["pages"]],["match"]*3)
+        self.assertEqual([x["section"] for x in report["pages"]],[1,1,2])
+        self.assertFalse(report["editor_observed"])
+        self.assertFalse(report["mapping_verified"])
+
+    def test_cross_chapter_cache_holds_even_when_printed_heading_is_correct(self):
+        self.make_chapters(caches=("Other chapter","Other chapter"),code=" STYLEREF 1 ",protection=True)
+        self.make_print(titles=("New title","New title","Other chapter"))
+        r=self.chapter_observation()
+        self.assertEqual(r["status"],"hold")
+        self.assertEqual(r["findings"],["chapter_saved_cache_mismatch"])
+        a,b=r["chapter_cache"]["sections"]
+        self.assertEqual([a["cache_relation"],b["cache_relation"]],["different","match"])
+        self.assertEqual([a["cache_matches_title_of_section"],b["cache_matches_title_of_section"]],[2,2])
+        self.assertEqual([x["printed_title_relation"] for x in r["chapter_cache"]["pages"]],["match"]*3)
+        self.assertEqual([x["expected_cache_relation"] for x in r["pages"]],["different","different","match"])
+
+    def test_stale_word_result_and_privacy(self):
+        self.make_chapters(caches=("New title","Old title"))
+        self.make_print(titles=("New title","New title","Other chapter"))
+        r=self.chapter_observation()
+        self.assertEqual(r["status"],"hold")
+        self.assertIsNone(r["chapter_cache"]["sections"][1]["cache_matches_title_of_section"])
+        self.assertEqual(r["findings"],["chapter_saved_cache_mismatch"])
+
+    def test_identical_print_and_cache_errors_are_not_title_evidence(self):
+        self.make_chapters(caches=("Old title","Old title"))
+        self.make_print(titles=("Old title",)*3)
+        self.assertEqual([x["expected_cache_relation"] for x in self.pages(section_first_pages=[1,3])],["match"]*3)
+        r=self.chapter_observation()
+        self.assertEqual(r["status"],"hold")
+        self.assertEqual(set(r["findings"]),{"chapter_saved_cache_mismatch","chapter_printed_title_mismatch"})
+        self.assertTrue(all(p["printed_title_relation"]=="different" for p in r["chapter_cache"]["pages"]))
+
+    def test_wrong_or_hidden_print_alone_holds_on_all_body_pages(self):
+        self.make_chapters()
+        for title,why in (("Different","chapter_printed_title_mismatch"),(None,"chapter_printed_title_unresolved")):
+            with self.subTest(why=why):
+                self.make_print(titles=("New title",title,"Other chapter"))
+                r=self.chapter_observation()
+                self.assertEqual(r["status"],"hold")
+                self.assertEqual(r["findings"],[why])
+                self.assertEqual(r["chapter_cache"]["pages"][1]["physical_page"],2)
+
+    def test_chapter_binding_rejects_ambiguous_scope(self):
+        for opts in (dict(duplicate=True),dict(additional=True),dict(inherited=True),dict(dirty=True),
+                     dict(code=' STYLEREF "Unbound token" ')):
+            with self.subTest(opts=opts):
+                self.make_chapters(**opts)
+                r=self.chapter_observation()
+                self.assertEqual(r["status"],"hold")
+                self.assertTrue(r["findings"])
+                self.assertNotIn("chapter_cache",r)
+                self.assertNotIn("Unbound token",json.dumps(r))
+        self.make_chapters()
+        for start in (0, True, 2, 3, 1.0, "1"):
+            with self.subTest(start=start):
+                self.assertEqual(self.chapter_observation(start=start)["status"],"hold")
+        self.make_doc(first="true",even="1",two=True,dynamic=True)
+        self.assertEqual(self.chapter_observation()["status"],"hold")
+
+    def test_chapter_mode_still_requires_bound_print_pair(self):
+        self.make_chapters()
+        self.make_print(titles=("New title","New title","Other chapter"))
+        for opts in (dict(origin="export"),dict(source_sha="0"*64),dict(pdf_sha="f"*64),
+                     dict(post_pdf_docx=self.src)):
+            with self.subTest(options=list(opts)):
+                r=self.chapter_observation(**opts)
+                self.assertEqual(r["status"],"hold")
+                self.assertNotIn("chapter_cache",r)
+        self.post.write_bytes(b"changed")
+        self.assertEqual(self.chapter_observation()["findings"],["post_pdf_copy_sha256_mismatch"])
+
+    def test_chapter_cli_returns_nonzero_for_stale_cache(self):
+        self.make_chapters(caches=("Other chapter","Other chapter"))
+        self.make_print(titles=("New title","New title","Other chapter"))
+        args=[sys.executable,"-B",str(ROOT/"scripts/section_story_diagnostic.py"),str(self.src),
+              str(self.pdf),"--source-sha256",sha(self.src),"--pdf-sha256",sha(self.pdf),
+              "--post-pdf-docx",str(self.post),"--origin","print","--body-y-pt","60","730",
+              "--section-first-pages","1","3","--chapter-start-section","1"]
+        proc=subprocess.run(args,capture_output=True)
+        self.assertEqual(proc.returncode,2)
+        self.assertFalse(proc.stderr,proc.stderr.decode())
+        result=json.loads(proc.stdout)
+        self.assertEqual(result["findings"],["chapter_saved_cache_mismatch"])
+        self.assertFalse(result["native_verified"] or result["submission_ready"])
+
+    def test_read_only_chapter_check_rejects_ambiguous_style_sources(self):
+        for cause in ("duplicate_name","duplicate_pstyle","foreign_heading_content","numeric_name",
+                      "numeric_alias","level_custom","level_outline","shadow_style"):
+            with self.subTest(cause=cause):
+                self.make_chapters(code=" STYLEREF 1 ")
+                doc=Document(self.src)
+                if cause=="duplicate_name":
+                    doc.styles["Heading 1"].element.append(node("name",val="Heading 2"))
+                if cause=="duplicate_pstyle":
+                    doc.paragraphs[0]._p.get_or_add_pPr().append(node("pStyle",val="Normal"))
+                if cause=="foreign_heading_content":
+                    doc.paragraphs[0]._p.append(node("subDoc"))
+                if cause=="numeric_name":
+                    doc.styles["Heading 2"].element.find(qn("w:name")).set(qn("w:val"),"1")
+                if cause=="numeric_alias":
+                    doc.styles["Heading 2"].element.append(node("aliases",val="Other, 1"))
+                if cause=="level_custom":
+                    doc.styles["Heading 1"].element.set(qn("w:customStyle"),"true")
+                if cause=="level_outline":
+                    doc.styles["Heading 1"].element.xpath("./w:pPr/w:outlineLvl")[0].set(qn("w:val"),"5")
+                if cause=="shadow_style":
+                    props=doc.paragraphs[1]._p.get_or_add_pPr()
+                    props.append(node("pStyle",val="Normal"))
+                    props.append(node("pStyle",val="Heading1"))
+                doc.save(self.src)
+                shutil.copyfile(self.src,self.post)
+                self.make_print(titles=("New title","New title","Other chapter"))
+                r=self.chapter_observation()
+                self.assertEqual(r["status"],"hold")
+                self.assertNotIn("chapter_cache",r)

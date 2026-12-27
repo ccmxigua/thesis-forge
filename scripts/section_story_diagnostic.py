@@ -281,8 +281,131 @@ def _print_pages(pdf, bindings, contracts, starts, bounds, number_starts):
     return pages
 
 
+def _chapter_targets(doc, archive, bindings, package, start):
+    """One direct chapter style at each section start, one owned dynamic story.
+
+    This is a read-only check, including when a saved package carries a
+    protection marker. It never grants permission to write those bytes.
+    """
+    from dynamic_styleref_header_gate import section_header_contracts, source_bindings
+    from native_toc_pdf_diagnostic import literal
+    import re
+    from saved_docx_guard import check_style_defaults, check_title_runs, check_visibility
+    from word_web_header_candidate import dynamic_partition, field_flag
+
+    saved = bindings["sections"]
+    need(type(start) is int and 1 <= start < len(saved), "chapter_start_section_unresolved")
+    need(not bindings["even_and_odd_headers"] and not any(
+        row["different_first_page"] for row in saved[start - 1:]), "chapter_variant_scope_unresolved")
+    links = [r for r in doc.part.rels.values() if r.reltype == RT.STYLES]
+    need(len(links) == 1 and not links[0].is_external
+         and str(links[0].target_part.partname) == "/word/styles.xml"
+         and links[0].target_part.content_type == CT.WML_STYLES, "chapter_style_part_unresolved")
+    styles = {st.style_id: st for st in doc.styles}
+    need(len(styles) == len(doc.styles) and all(styles), "chapter_ambiguous_styles")
+    names, aliases = set(), set()
+    for st in styles.values():
+        need(len(st.element.findall(W + "name")) == 1 and st.name, "chapter_ambiguous_styles")
+        names.add(st.name.strip().casefold())
+        for group in st.element.findall(W + "aliases"):
+            aliases.update(s.strip().casefold() for s in group.get(W + "val", "").split(","))
+    check_style_defaults(doc.styles.element, styles)
+    parts = {slot["part"] for row in saved for slot in row["slots"]["header"].values()
+             if slot["enabled"] and slot["part"]}
+    contents = {name: parse(archive.read(name)) for name in parts}
+    contracts = section_header_contracts(doc, contents)
+    indices = list(range(start - 1, len(saved)))
+    need([i for i, item in enumerate(contracts) if item["dynamic"]] == indices,
+         "chapter_dynamic_scope_unresolved")
+    for p in doc._element.body.iter(W + "p"):
+        need(len(p.findall(W + "pPr")) <= 1 and len(p.findall(W + "pPr/" + W + "pStyle")) <= 1,
+             "chapter_paragraph_style_ambiguous")
+    anchors, titles, _ = source_bindings(doc, contracts, package=package)
+    need([entry["section_index"] for entry in titles] == indices, "chapter_title_count_unresolved")
+    direct = [p for p in doc._element.body if p.tag == W + "p"]
+    targets, used = {}, set()
+
+    def fingerprint(value):
+        return sha256(value.encode()).hexdigest()
+
+    for i, title in zip(indices, titles):
+        ident = contracts[i]["dynamic"]
+        slot = saved[i]["slots"]["header"]["default"]
+        part = slot["part"]
+        need(slot["binding"] == "direct" and part and part not in used
+             and slot["declared_section"] == i + 1 and slot["field_count"] == 1,
+             "chapter_header_ownership_unresolved")
+        used.add(part)
+        need(title["source_body_index"] == anchors[i]["source_body_index"]
+             and title["style_id"] == ident["style_id"] and not ident["prefix"] and not ident["suffix"],
+             "chapter_title_binding_unresolved")
+        paragraph = direct[title["source_body_index"]]
+        need(len(paragraph.findall(W + "pPr")) == len(paragraph.findall(W + "pPr/" + W + "pStyle")) == 1
+             and all(child.tag in {W + "pPr", W + "r", W + "bookmarkStart", W + "bookmarkEnd"}
+                     for child in paragraph), "chapter_title_markup_unresolved")
+        check_title_runs(paragraph.findall(W + "r"))
+        need("".join(t.text or "" for t in paragraph.iter(W + "t")) == title["title"],
+             "chapter_title_text_unresolved")
+        check_visibility(paragraph, styles)
+        check_visibility(contents[part], styles)
+        _, code, sid, mode, runs = dynamic_partition(archive.read(part), doc.styles)
+        need((sid, mode) == (title["style_id"], ident["selection"]), "chapter_style_mismatch")
+        # STYLEREF 1 is a heading-level operand. An unrelated styleId of
+        # "1" is harmless, but a literal name or alias of "1" is ambiguous.
+        numeric = re.match(r'\s*STYLEREF\s+"?([1-9])"?(?:\s|$)', code, re.I)
+        need(styles[sid].name.strip().casefold() not in aliases
+             and (not numeric or numeric[1] not in names | aliases), "chapter_ambiguous_styles")
+        if numeric:
+            target = styles[sid].element
+            levels = target.findall(W + "pPr/" + W + "outlineLvl")
+            need(not field_flag(target, "customStyle") and len(target.findall(W + "pPr")) == 1
+                 and len(levels) == 1 and levels[0].get(W + "val") == str(int(numeric[1]) - 1),
+                 "chapter_numeric_level_unresolved")
+        cache = "".join(run.find(W + "t").text or "" for run in runs)
+        need(cache.strip() and fingerprint(cache) == slot["text_sha256"], "chapter_cache_unresolved")
+        targets[i + 1] = {
+            "section": i + 1, "source_body_index": title["source_body_index"],
+            "source_style_id_sha256": fingerprint(sid), "source_title_sha256": fingerprint(title["title"]),
+            "normalized_title_sha256": fingerprint(literal(title["title"])),
+            "stored_text_sha256": slot["text_sha256"],
+            "cache_relation": "match" if cache == title["title"] else "different",
+        }
+    for key in ("source_title_sha256", "normalized_title_sha256"):
+        need(len({item[key] for item in targets.values()}) == len(targets), "chapter_title_ambiguous")
+    return targets
+
+
+def _chapter_comparison(start, targets, pages):
+    """Separate the file cache from printed ink, with an operator-supplied page map."""
+    titles = {v["source_title_sha256"]: i for i, v in targets.items()}
+    ink_titles = {v["normalized_title_sha256"]: i for i, v in targets.items()}
+    findings, physical = [], []
+    for item in targets.values():
+        item["cache_matches_title_of_section"] = titles.get(item["stored_text_sha256"])
+    if any(item["cache_relation"] != "match" for item in targets.values()):
+        findings.append("chapter_saved_cache_mismatch")
+    for row in pages:
+        number = row["section"]
+        if number not in targets:
+            continue
+        band = row["upper_band"]
+        matched = ink_titles.get(band["text_sha256"])
+        relation = ("unresolved" if band["issue"] or not band["text_sha256"] else
+                    "match" if matched == number else "different")
+        physical.append({"section": number, "physical_page": row["physical_page"],
+                         "printed_title_relation": relation, "print_matches_title_of_section": matched})
+    need({item["section"] for item in physical} == set(targets), "chapter_page_range_unresolved")
+    for value, code in (("different", "chapter_printed_title_mismatch"),
+                        ("unresolved", "chapter_printed_title_unresolved")):
+        if any(item["printed_title_relation"] == value for item in physical):
+            findings.append(code)
+    return {"chapter_start_section": start, "sections": list(targets.values()), "pages": physical,
+            "editor_observed": False, "mapping_verified": False,
+            "scope": "one_styleref_title_per_section_exact_cache_and_trimmed_nfc_print"}, findings
+
+
 def observe_print(source, pdf_path, *, source_sha, pdf_sha, post_pdf_docx, section_first_pages,
-                  body_y_pt, origin):
+                  body_y_pt, origin, chapter_start_section=None):
     """Observe section-local expectations and printed bands. Never authorize release."""
     from io import BytesIO
     from pathlib import Path
@@ -318,12 +441,20 @@ def observe_print(source, pdf_path, *, source_sha, pdf_sha, post_pdf_docx, secti
             bindings = observe_bindings(doc, archive, settings, records)
             contracts = section_contracts(doc)
             number_starts = _word_number_starts(doc)
+            if chapter_start_section is not None:
+                targets = _chapter_targets(doc, archive, bindings, raw, chapter_start_section)
         with fitz.open(stream=printed, filetype="pdf") as pdf:
             need(pdf.is_pdf and len(pdf) and not pdf.needs_pass and not pdf.is_repaired, "story_print_pdf_unresolved")
             require_print_frames(pdf, printed, code="story_print_geometry_unresolved")
             pages = _print_pages(pdf, bindings, contracts, section_first_pages, body_y_pt, number_starts)
             need(not pdf.is_repaired, "story_print_pdf_unresolved")
-        result.update(status="diagnostic_only", source_sha256=source_sha, pdf_sha256=pdf_sha,
+        status = "diagnostic_only"
+        if chapter_start_section is not None:
+            report, issues = _chapter_comparison(chapter_start_section, targets, pages)
+            result.update(chapter_cache=report, findings=issues)
+            if issues:
+                status = "hold"
+        result.update(status=status, source_sha256=source_sha, pdf_sha256=pdf_sha,
                       post_pdf_docx_sha256=source_sha, origin=origin, map_origin="operator_supplied",
                       bounds_origin="operator_supplied", section_first_pages=list(section_first_pages),
                       body_y_pt=list(body_y_pt), section_stories=bindings, pages=pages,
@@ -351,10 +482,12 @@ def main():
     p.add_argument("--section-first-pages", type=int, nargs="+", required=True,
                    help="One independently observed first physical page per next-page section.")
     p.add_argument("--body-y-pt", nargs=2, type=float, required=True, metavar=("TOP", "BOTTOM"))
+    p.add_argument("--chapter-start-section", type=int,
+                   help="Also compare one section-local STYLEREF and each printed header to the source title.")
     a = p.parse_args()
     data = observe_print(a.source, a.pdf, source_sha=a.source_sha256, pdf_sha=a.pdf_sha256,
                          post_pdf_docx=a.post_pdf_docx, section_first_pages=a.section_first_pages,
-                         body_y_pt=a.body_y_pt, origin=a.origin)
+                         body_y_pt=a.body_y_pt, origin=a.origin, chapter_start_section=a.chapter_start_section)
     print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
     return 2 if data["status"] == "hold" else 0
 

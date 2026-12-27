@@ -56,6 +56,11 @@ def val(node):
 def field_flag(node,name):
     v=node.get(Q(name),"false").lower();need(v in {"0","1","true","false","on","off"},"ambiguous_field_flag")
     return v in {"1","true","on"}
+def check_header_field_markers(header):
+    for marker in header.iter(Q("fldSimple"),Q("fldChar")):
+        need(not field_flag(marker,"fldLock") and not field_flag(marker,"dirty"),
+             "dynamic_header_field_locked_or_dirty")
+
 def style_chain(st, styles):
     seen=set()
     while st:
@@ -111,11 +116,11 @@ def dynamic_partition(raw,styles):
     p=h[0]
     need(not h.xpath(".//w:ins|.//w:del|.//w:moveFrom|.//w:moveTo|.//w:drawing|.//w:pict|.//w:tbl|.//w:object|.//w:sdt|.//w:hyperlink|.//w:vanish|.//w:webHidden|.//w:specVanish",namespaces=N),
          "dynamic_header_content_unsupported")
+    check_header_field_markers(h)
     children=[c for c in p if c.tag!=Q("pPr")]
     need(len(p.findall(Q("pPr")))<=1,"header_paragraph_structure_unsupported")
     if len(children)==1 and children[0].tag==Q("fldSimple"):
         f=children[0]
-        need(not field_flag(f,"fldLock") and not field_flag(f,"dirty"),"dynamic_header_field_locked_or_dirty")
         instruction=f.get(Q("instr"),"")
         result_runs=list(f)
         need(all(r.tag==Q("r") for r in result_runs),"dynamic_header_result_structure_unsupported")
@@ -130,7 +135,6 @@ def dynamic_partition(raw,styles):
         need(flat[0].tag==Q("fldChar") and flat[0].get(Q("fldCharType"))=="begin"
              and flat[-1].tag==Q("fldChar") and flat[-1].get(Q("fldCharType"))=="end",
              "dynamic_header_complex_structure_unsupported")
-        need(not field_flag(flat[0],"fldLock") and not field_flag(flat[0],"dirty"),"dynamic_header_field_locked_or_dirty")
         sep=[i for i,x in enumerate(flat) if x.tag==Q("fldChar") and x.get(Q("fldCharType"))=="separate"]
         need(len(sep)==1 and sep[0]>=2 and all(x.tag==Q("instrText") for x in flat[1:sep[0]]),
              "dynamic_header_complex_structure_unsupported")
@@ -216,8 +220,12 @@ def analyze(source,raw,z,body_start_section):
     need(len(z.namelist())==len(set(z.namelist())) and z.testzip() is None,"invalid_zip")
     need(not any(n.startswith("_xmlsignatures/") or n.lower().endswith("vbaproject.bin") for n in z.namelist()),
          "signed_or_macro_package_unsupported")
+    from saved_docx_guard import (check_cache_write_scope, check_footer, check_style_defaults,
+                                   check_title_runs, check_visibility)
+    check_cache_write_scope(z)
     d=Document(BytesIO(raw));styles={s.style_id:s for s in d.styles}
     need(len(styles)==len(d.styles),"style_id_duplicate")
+    check_style_defaults(d.styles.element,styles)
     defaults=[s.style_id for s in d.styles if s.type==1 and s.element.get(Q("default"),"0") in {"1","true","on"}]
     need(len(defaults)<=1,"default_style_ambiguous")
     default_style=defaults[0] if defaults else None
@@ -256,8 +264,7 @@ def analyze(source,raw,z,body_start_section):
         x=source_evidence["sections"][-1]["stories"]["footer"][v]
         need(x["explicit"] and not x["broken_relationship"] and len(x["page_fields"])==1 and not x["malformed_fields"],"active_page_footer_unresolved")
         fname=story(z,relmap,fref[v],"footer")
-        fr=parse(z.read(fname))
-        need(not any(field_flag(n,"fldLock") for n in fr.xpath(".//w:fldSimple|.//w:fldChar",namespaces=N)),"locked_body_page_footer")
+        check_footer(z.read(fname),styles)
     # Front matter is immutable. Do not accept an existing active dynamic
     # story there (could rely on unknown source scope/default inheritance).
     inherited={}
@@ -273,6 +280,7 @@ def analyze(source,raw,z,body_start_section):
     for v in ["default"]+(["even"] if even else []):
         name=story(z,relmap,href[v],"header")
         raw=z.read(name)
+        check_visibility(parse(raw),styles)
         if v=="even" and not has_fields(parse(raw)):
             static_even(z,name);continue
         need("word/_rels/"+Path(name).name+".rels" not in z.namelist(),"dynamic_header_relationship_unsupported")
@@ -289,6 +297,8 @@ def analyze(source,raw,z,body_start_section):
         chain=list(style_chain(style_id(p) or default_style,styles))
         if not any(s.style_id==sid for s in chain):continue
         need(style_id(p)==sid and p.getparent() is body and direct.index(p)>=start,"chapter_scope_or_derived_style_ambiguous")
+        check_visibility(p,styles)
+        check_title_runs(list(p.findall(Q("r"))))
         title=source_heading(p,styles,sid)
         need(all_titles[re.sub(r"\s+","",title)]==1,"chapter_title_ambiguous")
         heads.append((direct.index(p),p,title))

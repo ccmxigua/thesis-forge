@@ -1,4 +1,4 @@
-"""Shared boundaries for saved-TOC diagnostics and explicit REF header preparation."""
+"""Shared boundaries for saved TOCs and editable header candidates."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -79,6 +79,26 @@ def inspect_structure(z, *, for_write=False, proposed=()):
     if proposed:
         need(not proposed.intersection(existing), "bookmark_name_in_use")
     return occupied, sorted(restrictions)
+
+
+def check_cache_write_scope(archive):
+    """For post-TOC and section STYLEREF only. REF keeps its stricter write guard."""
+    _, markers = inspect_structure(archive)
+    # Word may explicitly record disabled tracking on save. Only these paths
+    # previously accepted that exact state. Never enable, strip or modify a setting.
+    need(not markers or markers == ["trackRevisions"], "cache_protected_or_revised")
+    if markers:
+        flags = []
+        for name in archive.namelist():
+            if name.startswith("word/") and name.endswith(".xml"):
+                part = parse(archive.read(name))
+                flags.extend((name, flag.getparent() is part, flag)
+                             for flag in part.iter(Q("trackRevisions")))
+        need(len(flags) == 1, "cache_revision_tracking_ambiguous")
+        name, direct, flag = flags[0]
+        need(name == "word/settings.xml" and direct and not len(flag)
+             and not (flag.text or "").strip() and set(flag.attrib) == {Q("val")}
+             and flag.get(Q("val")) in ("0","off","false"), "cache_revision_tracking_ambiguous")
 
 
 def check_visibility(root, styles):

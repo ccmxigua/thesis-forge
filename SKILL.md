@@ -244,6 +244,11 @@ or release; it preserves the original dynamic fields, front and parity policies,
 and footer numbering. Recompile the SectionPlan and redo native verification.
 The candidate does not repair TOC refresh or make a native gate pass.
 
+For both section-local STYLEREF operations keep protection and revision
+markers intact. Hold on hidden title or story text, missing or non-decimal
+active PAGE fields, or any locked or dirty field control. Check stored
+results, live editor pages and native print pages separately after edits.
+
 If a later title edit leaves the section-local cached header stale, or a
 native TOC whole-table refresh returns incorrect printed folios, preserve
 the failed native verdict. The [post-native cache candidates](docs/word-web-post-native-cache-candidates.md)

@@ -9,7 +9,7 @@ import argparse,copy,json,re,os
 from lxml import etree as E
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
-from word_web_header_candidate import (W,R,N,Q,need,digest,xml,parse,same,val,field_flag,style_chain,style_id,effective_pflag,refs,source_heading,unique_section_elements,has_fields)
+from word_web_header_candidate import (W,R,N,Q,need,digest,xml,parse,same,val,check_header_field_markers,style_chain,style_id,effective_pflag,refs,source_heading,unique_section_elements,has_fields)
 from word_web_section_header_cache_refresh import part_for
 from page_field_ops import inspect_docx
 from saved_docx_guard import (check_footer, check_style_defaults, check_title_runs,
@@ -24,11 +24,11 @@ def ref_partition(raw):
     p=h[0]
     need(not h.xpath(".//w:ins|.//w:del|.//w:moveFrom|.//w:moveTo|.//w:drawing|.//w:pict|.//w:tbl|.//w:object|.//w:sdt|.//w:hyperlink|.//w:vanish|.//w:webHidden|.//w:specVanish",namespaces=N),
          "dynamic_header_content_unsupported")
+    check_header_field_markers(h)
     children=[c for c in p if c.tag!=Q("pPr")]
     need(len(p.findall(Q("pPr")))<=1,"header_paragraph_structure_unsupported")
     if len(children)==1 and children[0].tag==Q("fldSimple"):
         f=children[0]
-        need(not field_flag(f,"fldLock") and not field_flag(f,"dirty"),"dynamic_header_field_locked_or_dirty")
         instruction=f.get(Q("instr"),"")
         result_runs=list(f)
         need(all(r.tag==Q("r") for r in result_runs),"dynamic_header_result_structure_unsupported")
@@ -43,7 +43,6 @@ def ref_partition(raw):
         need(flat[0].tag==Q("fldChar") and flat[0].get(Q("fldCharType"))=="begin"
              and flat[-1].tag==Q("fldChar") and flat[-1].get(Q("fldCharType"))=="end",
              "dynamic_header_complex_structure_unsupported")
-        need(not field_flag(flat[0],"fldLock") and not field_flag(flat[0],"dirty"),"dynamic_header_field_locked_or_dirty")
         sep=[i for i,x in enumerate(flat) if x.tag==Q("fldChar") and x.get(Q("fldCharType"))=="separate"]
         need(len(sep)==1 and sep[0]>=2 and all(x.tag==Q("instrText") for x in flat[1:sep[0]]),
              "dynamic_header_complex_structure_unsupported")

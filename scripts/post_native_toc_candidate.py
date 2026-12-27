@@ -228,23 +228,8 @@ def inspect_nested_row(frame,toc,anchor):
 
 def check_cache_source(archive, doc, toc):
     """Narrow the existing post-refresh writer. Leave all other entry guards intact."""
-    from saved_docx_guard import inspect_structure, check_style_defaults
-    _, markers = inspect_structure(archive)
-    # Word may explicitly record disabled tracking on save. This writer already
-    # supported that exact state. Never enable, strip or modify a setting.
-    need(not markers or markers == ["trackRevisions"], "cache_protected_or_revised")
-    if markers:
-        flags = []
-        for name in archive.namelist():
-            if name.startswith("word/") and name.endswith(".xml"):
-                part = parse(archive.read(name))
-                flags.extend((name, flag.getparent() is part, flag)
-                             for flag in part.iter(W+"trackRevisions"))
-        need(len(flags) == 1, "cache_revision_tracking_ambiguous")
-        name, direct, flag = flags[0]
-        need(name == "word/settings.xml" and direct and not len(flag)
-             and not (flag.text or "").strip() and set(flag.attrib) == {W+"val"}
-             and flag.get(W+"val") in ("0","off","false"), "cache_revision_tracking_ambiguous")
+    from saved_docx_guard import check_cache_write_scope, check_style_defaults
+    check_cache_write_scope(archive)
     styles = {s.style_id:s for s in doc.styles}
     need(len(styles) == len(doc.styles), "ambiguous_style_ids")
     check_style_defaults(doc.styles.element, styles)

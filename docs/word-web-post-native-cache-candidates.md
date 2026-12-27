@@ -42,6 +42,20 @@ forced starts, logical-number restarts in later body sections, and mismatched
 observed stale section sets are protected boundaries. Unsupported cases
 hold rather than altering their structure.
 
+Both the initial split and a later STYLEREF cache preparation reject write
+protection, document protection, permission ranges and revision markup.
+A single direct trackRevisions setting with only a val attribute of 0, off
+or false preserves the existing disabled state. Duplicates, other payloads
+and other locations hold. REF preparation retains its stricter rule on
+the presence of this setting. Never delete a marker to obtain a candidate.
+
+Check the effective document and character defaults, the chapter title and
+all active body header and footer styles for hidden text. Each active
+footer must resolve to a single visible decimal PAGE field with no other
+visible content. A lock or dirty flag on any simple field or complex field
+control, including a separator or end, blocks the relevant header or footer.
+These checks also cover even-page stories when enabled.
+
 Only the existing stale cached result strings may change. The XML change
 is independently reversed to verify every other control, field instruction,
 formatting node and paragraph. The original DOCX body including its TOC,
@@ -223,6 +237,16 @@ change and independent native reopen as separate observations. Exact
 serialized values alone establish none of the editor behaviors.
 
 ## D. Existing independent REF bookmark headers (diagnostic-only candidate)
+
+In one paired five-page Word web control, only the second chapter header
+instruction differed between the inputs. After the same title edit, a native
+TOC rebuild and reopening, both REF and STYLEREF still showed the earlier
+title in the editor and stored header results. Word Print used the changed
+title for STYLEREF at each of those three observations. REF kept the earlier
+title in print too. In the STYLEREF copy, all three title clicks and all
+three number clicks reached the intended headings, yet the TOC displayed
+1, 3, 4 against visible footers VII, 25, 26. Keep these observations scoped
+to the tested files and record clicks, folios and live updates separately.
 
 Do not replace STYLEREF with REF as a presumed fix. An isolated native WPS
 experiment showed an existing REF field can retain its old heading after a

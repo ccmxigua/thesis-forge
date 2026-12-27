@@ -426,7 +426,8 @@
     "tests/test_story_activation.py",
     "scripts/toc_local_link_candidate.py",
     "tests/test_toc_local_link_candidate.py",
-    "tests/test_toc_boundary_cache.py"
+    "tests/test_toc_boundary_cache.py",
+    "tests/test_section_header_write_scope.py"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",

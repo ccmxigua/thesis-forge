@@ -99,8 +99,12 @@ def analyze(z,raw,source,body_start_section):
     need(len(z.namelist())==len(set(z.namelist())) and z.testzip() is None,"source_zip_unresolved")
     need(not any(n.startswith("_xmlsignatures/") or n.lower().endswith("vbaproject.bin") for n in z.namelist()),
          "signed_or_macro_package_unsupported")
+    from saved_docx_guard import (check_cache_write_scope, check_footer, check_style_defaults,
+                                   check_title_runs, check_visibility)
+    check_cache_write_scope(z)
     doc=Document(BytesIO(raw));styles={s.style_id:s for s in doc.styles}
     need(len(styles)==len(doc.styles),"style_id_duplicate")
+    check_style_defaults(doc.styles.element,styles)
     defaults=[s.style_id for s in doc.styles if s.type==1 and s.element.get(Q("default"),"0") in {"1","true","on"}]
     need(len(defaults)<=1,"default_style_ambiguous")
     default_style=defaults[0] if defaults else None
@@ -155,9 +159,11 @@ def analyze(z,raw,source,body_start_section):
             st=evidence["sections"][i-1]["stories"]["footer"][v]
             need(st["explicit"] and not st["broken_relationship"] and len(st["page_fields"])==1 and not st["malformed_fields"],
                  "active_page_footer_unresolved")
+            check_footer(z.read(part_for(z,rels,fref[v],"footer")),styles)
         variants={}
         for v in active:
             name=part_for(z,rels,href[v],"header");data=z.read(name)
+            check_visibility(parse(data),styles)
             if v=="even" and not has_fields(parse(data)):
                 static_even(z,name);continue
             need(header_parts[name]==1 and "word/_rels/"+Path(name).name+".rels" not in z.namelist(),
@@ -169,6 +175,8 @@ def analyze(z,raw,source,body_start_section):
         need("default" in variants and children and children[0].tag==Q("p"),"body_section_start_unresolved")
         first=children[0]
         need(not effective_pflag(first,"pageBreakBefore",styles,default_style),"body_section_first_extra_page_break")
+        check_visibility(first,styles)
+        check_title_runs(list(first.findall(Q("r"))))
         title=source_heading(first,styles,expected_sid)
         # Exactly one direct selected-style paragraph in its section.
         matches=[]

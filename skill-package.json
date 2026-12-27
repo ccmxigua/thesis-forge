@@ -337,6 +337,7 @@
     "tests/test_historical_clause_snapshot.py",
     "tests/test_mapped_title_evidence.py",
     "tests/test_native_toc_folio_gate.py",
+    "tests/test_print_frame_binding.py",
     "tests/test_native_toc_folio_sections.py",
     "tests/test_native_toc_folio_redteam.py",
     "tests/test_native_toc_folio_R2c.py",

@@ -17,7 +17,7 @@ import fitz
 
 from native_toc_folio_gate import (
     Unresolved, _trace_chars, folio, need, page_geometry_matches, section_contracts,
-    visible_ink_region, visible_ink_word,
+    visible_ink_region, visible_ink_word, require_print_frames,
 )
 
 
@@ -445,6 +445,9 @@ def inspect_pdf(doc, rows, titles, docx, docx_sha, *, after_pdf, after_pdf_sha, 
         need(raw.startswith(b"%PDF-"), "after_pdf_unresolved")
         with fitz.open(stream=raw, filetype="pdf") as pdf:
             need(pdf.is_pdf and not pdf.needs_pass and not pdf.is_repaired and len(pdf), "after_pdf_unresolved")
+            # An independent page inventory may retain an actual paper-size
+            # mismatch. Its own coordinate system must still be observable.
+            require_print_frames(pdf, raw, code="after_pdf_unresolved")
             result = observations(pdf, doc, rows, titles)
             if pdf_body_y_pt is not None:
                 result["page_inventory"] = page_inventory(pdf, rows, pdf_body_y_pt)

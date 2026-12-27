@@ -21,6 +21,7 @@ from lxml import etree
 
 from native_toc_folio_gate import (
     Unresolved, need, flag, section_map, page_geometry_matches, observable_text_region,
+    require_print_frames, require_section_size,
     text_of, compact, W, R, BLOCKED, verify_mapped_text,
 )
 from mapped_text_source import MappedTextSource, has_binding
@@ -143,6 +144,7 @@ def section_header_contracts(doc,parts,scan=None):
         dimensions=[section.page_width,section.page_height,section.top_margin,section.bottom_margin]
         need(all(v is not None and v.pt>0 for v in dimensions),"styleref_section_geometry_unresolved")
         width,height,top,bottom=(v.pt for v in dimensions)
+        require_section_size(sect, width, height)
         header=section.header_distance.pt if section.header_distance is not None else None
         dynamic=[row["field"] for row in variants.values() if row and row["field"]]
         selected=None
@@ -339,6 +341,7 @@ def audit_styleref_headers(docx:Path,pdf:Path,*,require_dynamic=False,require_he
         anchors,candidates,body_candidates=source_bindings(doc,contracts,package=raw_docx)
         with fitz.open(stream=raw_pdf,filetype="pdf") as document:
             need(len(document)>0,"styleref_pdf_empty")
+            require_print_frames(document, raw_pdf, contracts=contracts)
             for item in anchors+candidates:
                 page,rect=unique_pdf_body(document,item["title"],contracts,contracts[item["section_index"]])
                 item.update(physical_page=page,body_rect=rect)

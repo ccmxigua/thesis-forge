@@ -241,15 +241,18 @@ def _print_pages(pdf, bindings, contracts, starts, bounds, number_starts):
     need(type(bounds) in (list, tuple) and len(bounds) == 2
          and all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
          and 0 < bounds[0] < bounds[1], "story_print_bounds_unresolved")
+    # Validate the supplied section map against every sheet before reading
+    # the first header. A later sheet may use a different section size.
+    for page in pdf:
+        index = bisect_right(starts, page.number + 1) - 1
+        need(page_geometry_matches(page, contracts[index]), "story_print_geometry_unresolved")
+        need(bounds[1] < page.rect.height, "story_print_bounds_unresolved")
     pages = []
     for page in pdf:
         physical = page.number + 1
         index = bisect_right(starts, physical) - 1
         section = sections[index]
         ordinal = physical - starts[index] + 1
-        need(page.rect == page.mediabox == page.cropbox and page_geometry_matches(page, contracts[index]),
-             "story_print_geometry_unresolved")
-        need(bounds[1] < page.rect.height, "story_print_bounds_unresolved")
         # ECMA-376 evenAndOddHeaders counts from 1 within each section, including
         # the first sheet when titlePg selects the first-page override.
         variant = ("first" if ordinal == 1 and section["different_first_page"] else
@@ -287,7 +290,7 @@ def observe_print(source, pdf_path, *, source_sha, pdf_sha, post_pdf_docx, secti
     import fitz
     from docx import Document
     from docx.opc.exceptions import PackageNotFoundError
-    from native_toc_folio_gate import section_map, section_contracts, Unresolved
+    from native_toc_folio_gate import section_map, section_contracts, require_print_frames, Unresolved
     from native_toc_cache_diagnostic import sections
     from saved_docx_guard import inspect_structure
     from word_web_header_candidate import Hold
@@ -317,6 +320,7 @@ def observe_print(source, pdf_path, *, source_sha, pdf_sha, post_pdf_docx, secti
             number_starts = _word_number_starts(doc)
         with fitz.open(stream=printed, filetype="pdf") as pdf:
             need(pdf.is_pdf and len(pdf) and not pdf.needs_pass and not pdf.is_repaired, "story_print_pdf_unresolved")
+            require_print_frames(pdf, printed, code="story_print_geometry_unresolved")
             pages = _print_pages(pdf, bindings, contracts, section_first_pages, body_y_pt, number_starts)
             need(not pdf.is_repaired, "story_print_pdf_unresolved")
         result.update(status="diagnostic_only", source_sha256=source_sha, pdf_sha256=pdf_sha,

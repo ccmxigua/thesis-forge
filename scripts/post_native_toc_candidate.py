@@ -28,7 +28,7 @@ from lxml import etree as E
 
 from native_toc_folio_gate import (
     Unresolved, need, W, compact, folio, source_rows, scan_toc_stories,
-    bind_pdf_scopes, target_footer_contract, printed_rows, page_geometry_matches,
+    bind_pdf_scopes, target_footer_contract, printed_rows, page_geometry_matches, require_print_frames,
     visible_ink_region, rect_scope_relation, scope_coverage, anchor_from,
 )
 from native_toc_refresh_audit import HYPERLINK, PAGEREF, ancestor
@@ -105,8 +105,7 @@ def mechanical_map(doc,archive,pdf_raw,styles):
     with fitz.open(stream=pdf_raw,filetype="pdf") as pdf:
         need(pdf.is_pdf and not pdf.needs_pass and not pdf.is_repaired and len(pdf)>0,
              "page_map_pdf_unresolved")
-        need(all(page.rotation == 0 and page.rect == page.mediabox == page.cropbox
-                 and not page.rect.is_empty for page in pdf), "page_map_geometry_unresolved")
+        require_print_frames(pdf, pdf_raw, contracts=contracts, code="page_map_geometry_unresolved")
         checked_footers=set()
         scopes=bind_pdf_scopes(pdf,rows,contracts)
         used_rows=set(); used_by_scope=defaultdict(set); seen_links=set(); page_sections={}

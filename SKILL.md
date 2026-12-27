@@ -289,6 +289,10 @@ use [PDF observations](docs/word-web-post-native-cache-candidates.md#g-optional-
 to separate printed text, page geometry, and link rectangles. Keep print and
 export results separate. In the editor check the title, whole folio center,
 and individual characters. Preserve conflicting or indeterminate observations.
+Before interpreting text or link positions, check each section's ordered
+paper dimensions, orientation and actual PDF page boxes. A cropped view
+can hide a different physical sheet. Resolve chapter styles from the
+current saved revision after every directory insertion or refresh.
 If print and source page sizes differ, preserve the mismatch. Use a separate
 [page inventory](docs/word-web-post-native-cache-candidates.md#i-independent-page-inventory-for-a-print-or-export)
 with measured PDF bounds and a fresh post-print DOCX to review the actual

@@ -93,6 +93,22 @@ def flag(node):
     return value in {"true","1","on"}
 
 
+def require_section_size(sect, width, height):
+    """Never reinterpret the saved dimensions to reconcile a conflicting orientation."""
+    sizes = list(sect.iter(W + "pgSz"))
+    code = "print_section_size_unresolved"
+    need(len(sizes) == 1 and sizes == sect.findall(W + "pgSz"), code)
+    size = sizes[0]
+    need(not len(size) and not (size.text or "").strip()
+         and all(key == W + etree.QName(key).localname
+                 for key in size.attrib if etree.QName(key).localname in {"w", "h", "orient"}), code)
+    orientation = size.get(W + "orient")
+    # Without an explicit orientation the ordered extents still describe
+    # custom stock. Do not inject an orientation or sort the two edges.
+    need(orientation is None or (orientation == "portrait" and width <= height)
+         or (orientation == "landscape" and width >= height), code)
+
+
 def section_contracts(doc):
     """Read section geometry/active references without creating footer parts."""
     inherited={}
@@ -119,6 +135,7 @@ def section_contracts(doc):
         dims=[section.page_width,section.page_height,section.top_margin,section.bottom_margin]
         need(all(val is not None and val.pt>0 for val in dims),"toc_section_geometry_unresolved")
         width,height,top,bottom=(val.pt for val in dims)
+        require_section_size(sect, width, height)
         footer=section.footer_distance.pt if section.footer_distance is not None else None
         # Section geometry is used as an exact page contract. Continuous breaks
         # can leave a previous section's footer active on the same page.
@@ -195,6 +212,44 @@ def scan_toc_stories(package):
 def page_geometry_matches(page,contract):
     width,height=contract["page_size_pt"]
     return page.rotation==0 and abs(page.rect.width-width)<=1 and abs(page.rect.height-height)<=1
+
+
+def require_print_frames(pdf, raw, *, contracts=None, code="print_pdf_geometry_unresolved"):
+    """Check physical sheet coordinates before interpreting rendered text or links."""
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+    from pypdf.generic import ArrayObject, FloatObject, NumberObject
+
+    def box(value):
+        need(isinstance(value, ArrayObject) and len(value) == 4, code)
+        numbers = [v.get_object() for v in value]
+        need(all(isinstance(v, (NumberObject, FloatObject)) for v in numbers), code)
+        return tuple(map(float, numbers))
+
+    try:
+        # A renderer may supply default Letter stock when MediaBox is
+        # missing. Read inherited page attributes from the same bytes.
+        reader = PdfReader(BytesIO(raw), strict=True)
+        need(not reader.is_encrypted and len(reader.pages) == len(pdf) > 0 and not pdf.is_repaired, code)
+        for page, entry in zip(pdf, reader.pages, strict=True):
+            media = box(entry["/MediaBox"])
+            crop = box(entry["/CropBox"]) if "/CropBox" in entry else media
+            unit = entry["/UserUnit"] if "/UserUnit" in entry else 1
+            rotate = entry["/Rotate"] if "/Rotate" in entry else 0
+            need(media == crop and media[:2] == (0, 0) and media[2] > 0 and media[3] > 0
+                 and isinstance(unit, (int, float)) and unit == 1
+                 and isinstance(rotate, int) and rotate % 360 == 0, code)
+            rect = page.rect
+            need(page.rotation == 0 and not rect.is_empty and rect == page.mediabox == page.cropbox
+                 and all(abs(a - b) < 0.001 for a, b in zip(rect, media, strict=True)), code)
+            # A page without a known source size must not silently drop
+            # out of the uniqueness search for a printed heading.
+            if contracts is not None:
+                need(any(page_geometry_matches(page, c) for c in contracts), code)
+        need(not pdf.is_repaired, code)
+    except (PyPdfError, OSError, ValueError, TypeError, KeyError, IndexError,
+            AttributeError, ArithmeticError, RuntimeError):
+        raise Unresolved(code) from None
 
 
 DIRECTORY_TITLES={"contents","tableofcontents","目录","目錄","listoffigures","listoftables",
@@ -679,6 +734,7 @@ def audit_toc_folios(docx: Path, pdf: Path):
         out["section_contracts"]=contracts
         with fitz.open(stream=raw_pdf,filetype="pdf") as document:
             need(len(document)>0,"toc_pdf_empty")
+            require_print_frames(document, raw_pdf, contracts=contracts)
             scopes=bind_pdf_scopes(document,rows,contracts)
             out["toc_scope_bindings"]=list(scopes.values())
             used=set()

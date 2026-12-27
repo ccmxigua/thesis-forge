@@ -497,6 +497,30 @@ immediate updates in an open editor. All native and release flags stay false.
 
 ## I. Independent page inventory for a print or export
 
+Before reading a printed title, header, footer or link, record each
+section's ordered width, height and explicit orientation. Inspect the
+physical MediaBox, effective CropBox, rotation and unit on every sheet.
+Use the style names and IDs from the **same saved revision** each time
+you insert or rebuild a directory. Inserting a TOC can reassign a
+chapter's old style ID to the TOC heading.
+
+The bounded TOC and STYLEREF checks require a directly declared section
+size with no conflicting orientation. They keep the order of custom
+dimensions when orientation is omitted. The PDF checks compare the
+inherited or direct MediaBox and effective CropBox with the renderer's
+readings. They require a common zero origin, positive ordered extents,
+unit scale, and no rotation. A renderer's default Letter rectangle
+cannot supply a missing MediaBox. The two PDF readers must agree to
+within 0.001 pt. The existing one-point section-size tolerance is
+separate. Size compatibility alone cannot identify a section or confirm
+the printed folio.
+
+If the source specifies Letter, first try an unscaled Letter print in the
+same application. If that option is unavailable, retain the mismatch
+and use a separate anonymous A4 control where permitted. Keep each
+print bracketed by its own saved and re-downloaded DOCX. Preserve the
+original PDF bytes. Never resize a PDF or substitute an export for Print.
+
 A host can print a Letter document on A4 paper. Keep the source-size
 mismatch and the original native verdict. To review the actual PDF,
 measure two horizontal lines in that particular rendering. The first

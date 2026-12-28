@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import colorsys
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -15,7 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
-from unicodedata import normalize
+from unicodedata import bidirectional, normalize
 
 import fitz
 from docx import Document
@@ -25,7 +26,7 @@ from pypdf.generic import ArrayObject, DictionaryObject, FloatObject, IndirectOb
 from lxml import etree
 
 from native_toc_folio_gate import (
-    W, Unresolved, _trace_chars, audit_toc_folios, folio, need,
+    W, Unresolved, _trace_chars, audit_toc_folios, compact, folio, need,
     printed_rows, require_print_frames, scope_coverage, visible_ink_region,
 )
 
@@ -61,6 +62,86 @@ def _only_one(root, tag, code):
     return nodes[0] if nodes else None
 
 
+def _theme_color(doc, element, cached, code):
+    """Narrow Word theme accent with a direct RGB base and optional HSL shade.
+
+    The one-channel rounding allowance is a consistency bound, not an
+    implementation of every theme transform, alias or color-management mode.
+    """
+    name=element.get(W+"themeColor")
+    if name is None:
+        need(W+"themeShade" not in element.attrib and W+"themeTint" not in element.attrib,code)
+        return {"kind":"explicit_rgb"}
+    accents={f"accent{i}" for i in range(1,7)}
+    need(name in accents and W+"themeTint" not in element.attrib,code)
+    mapping=_only_one(doc.settings.element,"clrSchemeMapping",code)
+    if mapping is not None:
+        _leaf(mapping,accents|{"bg1","t1","bg2","t2","hyperlink","followedHyperlink"},code)
+        need(mapping.get(W+name,name)==name,code)
+    refs=[r for r in doc.part.rels.values() if r.reltype.endswith("/theme")]
+    need(len(refs)==1 and not refs[0].is_external,code)
+    part=refs[0].target_part; raw=part.blob
+    need(str(part.partname).startswith("/word/theme/") and 0<len(raw)<=1024*1024,code)
+    A="{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    root=etree.fromstring(raw,etree.XMLParser(resolve_entities=False,no_network=True))
+    need(root.tag==A+"theme",code)
+    elements=root.findall(A+"themeElements"); need(len(elements)==1,code)
+    schemes=elements[0].findall(A+"clrScheme"); need(len(schemes)==1,code)
+    colors=schemes[0].findall(A+name)
+    need(len(colors)==1 and len(colors[0])==1 and not colors[0].attrib,code)
+    value=colors[0][0]
+    need(value.tag==A+"srgbClr" and not len(value) and set(value.attrib)=={"val"}
+         and re.fullmatch(r"[0-9A-Fa-f]{6}",value.get("val","")) is not None,code)
+    base=[int(value.get("val")[i:i+2],16) for i in (0,2,4)]
+    shade=element.get(W+"themeShade", "FF")
+    # MS-OI29500 17.3.2.6(a): shade in the HSL luminance channel, not RGB multiplication.
+    h,l,s=colorsys.rgb_to_hls(*(v/255 for v in base))
+    shaded=[round(v*255) for v in colorsys.hls_to_rgb(h,l*int(shade,16)/255,s)]
+    need(all(abs(a-b)<=1 for a,b in zip(cached,shaded,strict=True)),code)
+    return {"kind":"theme_accent_hsl_shade_consistent","accent":name,"base_rgb":base,
+            "shade_hex":shade,"rounded_hsl_shade_rgb":shaded,"rounding_tolerance_per_channel":1}
+
+
+def _font_geometry(doc, layers, code):
+    """Only the supported theme/run subset; bind declared color and size."""
+    color = size = size_cs = color_binding = None
+    for _, props in layers:
+        need(not props.attrib and len({n.tag for n in props})==len(props)
+             and all(n.tag in {W+"rFonts",W+"b",W+"bCs",W+"color",W+"sz",W+"szCs",W+"lang"} for n in props),code)
+        for n in props:
+            if n.tag==W+"rFonts":
+                themes={"asciiTheme":"HAnsi","hAnsiTheme":"HAnsi","eastAsiaTheme":"EastAsia","cstheme":"Bidi"}
+                _leaf(n,set(themes),code)
+                need(n.attrib and all(n.get(W+key) in {"major"+suffix,"minor"+suffix}
+                                     for key,suffix in themes.items() if W+key in n.attrib),code)
+            elif n.tag==W+"color":
+                _leaf(n,{"val","themeColor","themeShade","themeTint"},code)
+                value=n.get(W+"val","")
+                need(re.fullmatch(r"[0-9A-Fa-f]{6}",value) is not None,code)
+                for key in ("themeShade","themeTint"):
+                    if W+key in n.attrib: need(re.fullmatch(r"[0-9A-Fa-f]{2}",n.get(W+key)) is not None,code)
+                need(not (W+"themeShade" in n.attrib and W+"themeTint" in n.attrib),code)
+                if W+"themeColor" in n.attrib:
+                    need(n.get(W+"themeColor") in {"dark1","light1","dark2","light2","accent1","accent2","accent3","accent4","accent5","accent6","hyperlink","followedHyperlink","background1","text1","background2","text2"},code)
+                declared=[int(value[i:i+2],16) for i in (0,2,4)]
+                binding=_theme_color(doc,n,declared,code)
+                if color is None: color=declared; color_binding=binding
+            elif n.tag in {W+"sz",W+"szCs"}:
+                _leaf(n,{"val"},code)
+                value=_twips(n.get(W+"val"),code)/2
+                need(8 <= value <= 36,code)
+                if n.tag==W+"sz" and size is None: size=value
+                if n.tag==W+"szCs" and size_cs is None: size_cs=value
+            elif n.tag==W+"lang":
+                _leaf(n,{"val","eastAsia","bidi"},code)
+                need(all(re.fullmatch(r"[A-Za-z0-9-]{2,35}",v) is not None for v in n.attrib.values()),code)
+            else:
+                _leaf(n,{"val"},code)
+                need(n.get(W+"val","true") in {"1","true","on","0","false","off"},code)
+    need(color is not None and max(255-v for v in color)>=72 and size is not None and size_cs==size,code)
+    return {"source_heading_color_rgb":color,"source_heading_size_pt":size,"source_heading_color_binding":color_binding}
+
+
 def _source_geometry(doc, row):
     """Resolve a narrow literal, non-indented heading at an explicit page break."""
     code = "paragraph_start_source_geometry_unresolved"
@@ -71,9 +152,11 @@ def _source_geometry(doc, row):
     p = paragraphs[0]
     # The whole body must not contain a second literal source paragraph
     # with the target title, even if it was omitted/hidden in this PDF.
-    title=normalize("NFC",row["title"].strip())
-    occurrences=[n for n in body.iter(W+"p") if normalize("NFC","".join(
-        t.text or "" for t in n.iter(W+"t")).strip())==title]
+    title=compact(row["title"])
+    need(not any(bidirectional(c) in {"R","AL","AN","RLE","RLO","RLI","LRE","LRO","LRI","FSI","PDI","PDF","BN"}
+                 for c in row["title"]),code)
+    occurrences=[n for n in body.iter(W+"p") if compact("".join(
+        t.text or "" for t in n.iter(W+"t")))==title]
     need(occurrences==[p],code)
     ppr = _only_one(p, "pPr", code)
     need(ppr is not None and not ppr.attrib
@@ -88,6 +171,8 @@ def _source_geometry(doc, row):
     need(len(starts) == 1 and starts[0].get(W+"id"), code)
     start = starts[0]; ends = [n for n in p.findall(W+"bookmarkEnd") if n.get(W+"id") == start.get(W+"id")]
     need(len(ends) == 1, code)
+    _leaf(start,{"id","name"},code); _leaf(ends[0],{"id"},code)
+    need(set(start.attrib)=={W+"id",W+"name"} and set(ends[0].attrib)=={W+"id"},code)
     runs = p.findall(W+"r")
     need(runs and all(p.index(start) < p.index(run) < p.index(ends[0]) for run in runs), code)
     text = []
@@ -99,7 +184,7 @@ def _source_geometry(doc, row):
     # Reject every unsupported paragraph property in the used style chain,
     # including numbered/indented/RTL, autospacing and unknown geometry.
     styles = doc.styles.element
-    sid = styled.get(W+"val"); seen = set(); pprs = []
+    sid = styled.get(W+"val"); seen = set(); pprs = []; rprs = []
     while sid:
         need(sid not in seen and len(seen) < 32, code); seen.add(sid)
         found = [s for s in styles.findall(W+"style") if s.get(W+"styleId") == sid]
@@ -107,6 +192,8 @@ def _source_geometry(doc, row):
         style = found[0]
         props = _only_one(style, "pPr", code)
         if props is not None: pprs.append((sid,props))
+        run_props=_only_one(style,"rPr",code)
+        if run_props is not None: rprs.append((sid,run_props))
         need(not any(n.tag in {W+"vanish", W+"webHidden", W+"specVanish", W+"position", W+"vertAlign"}
                      for n in style.iter()), code)
         base = _only_one(style, "basedOn", code)
@@ -122,6 +209,12 @@ def _source_geometry(doc, row):
     need(paragraph_default is not None, code)
     default_props = _only_one(paragraph_default, "pPr", code)
     if default_props is not None: pprs.append(("docDefaults",default_props))
+    run_default=_only_one(defaults,"rPrDefault",code)
+    need(run_default is not None,code)
+    default_run_props=_only_one(run_default,"rPr",code)
+    need(default_run_props is not None,code)
+    rprs.append(("docDefaults",default_run_props))
+    font=_font_geometry(doc,rprs,code)
     before = None; before_source = None; outline = None
     for identity, props in pprs:
         need(not props.attrib and len({n.tag for n in props}) == len(props)
@@ -165,7 +258,7 @@ def _source_geometry(doc, row):
     return {"declared_space_before_pt":before,"space_before_style_id":before_source,
             "body_left_pt":left,"body_top_pt":top,"body_right_pt":width-right,
             "body_bottom_pt":height-bottom,"source_heading_style_id":styled.get(W+"val"),
-            "source_page_break_before":True}
+            "source_page_break_before":True,**font}
 
 
 def _numeric(v, code):
@@ -204,7 +297,8 @@ def _xyz(reader, pdf, origin, target, link):
     rect=item.get("/Rect"); need(isinstance(rect,ArrayObject) and len(rect)==4,code)
     l,b,r,t=(_numeric(v,code) for v in rect)
     source_rect=(l,pdf[origin].rect.height-t,r,pdf[origin].rect.height-b)
-    need(l<r and b<t and all(abs(a-b)<=.02 for a,b in zip(source_rect,link["from"],strict=True)),code)
+    need(l<r and b<t and pdf[origin].rect.contains(fitz.Rect(source_rect))
+         and all(abs(a-b)<=.02 for a,b in zip(source_rect,link["from"],strict=True)),code)
     need(link["kind"]==fitz.LINK_GOTO and link.get("page")==target and isinstance(link.get("to"),fitz.Point)
          and all(abs(a-b)<=.02 for a,b in zip((x,y),link["to"],strict=True)),code)
     return [x,y]
@@ -216,6 +310,26 @@ def _inside(box,point):
 
 def _mid(word):
     return [(word[0]+word[2])/2,(word[1]+word[3])/2]
+
+
+def _row_box(doc, row, page, annotation, row_rect):
+    code="paragraph_start_annotation_geometry_unresolved"
+    sect=doc.sections[row["source_section_index"]]._sectPr
+    margins=_only_one(sect,"pgMar",code)
+    need(margins is not None,code)
+    _leaf(margins,{"top","left","right","bottom","header","footer","gutter"},code)
+    need(_twips(margins.get(W+"gutter","0"),code)==0,code)
+    left=_twips(margins.get(W+"left"),code)/20
+    right=page.rect.width-_twips(margins.get(W+"right"),code)/20
+    cols=_only_one(sect,"cols",code)
+    if cols is not None:
+        _leaf(cols,{"num","space"},code); need(cols.get(W+"num","1")=="1",code)
+    row_box=fitz.Rect(row_rect); link_box=fitz.Rect(annotation["from"])
+    extra=max(3.,row_box.height)+.25
+    need(page.rect.contains(link_box) and left>3 and right>left
+         and left-3<=link_box.x0<=row_box.x0+.5 and row_box.x1-.5<=link_box.x1<=right+3
+         and row_box.y0-extra<=link_box.y0<=row_box.y0+.5
+         and row_box.y1-.5<=link_box.y1<=row_box.y1+extra,code)
 
 
 def _gap(page, raw_page, row, geometry, point):
@@ -240,11 +354,22 @@ def _gap(page, raw_page, row, geometry, point):
                  and all(abs(a-b)<=.5 for a,b in zip(line["bbox"],rect,strict=True)),code)
             matches.append(line)
     need(len(matches)==1,code)
+    trace_sizes=[]; trace_colors=[]
     for span in page.get_texttrace():
         for _,_,bounds,_ in _trace_chars(span):
             if not bounds.intersects(band):continue
             need(rect.contains(fitz.Point(*_mid(bounds))) and span.get("type") in (0,1)
                  and span.get("opacity",0)>=.99,code)
+            size=span.get("size"); color=span.get("color")
+            need(isinstance(size,(int,float)) and math.isfinite(size)
+                 and abs(size-geometry["source_heading_size_pt"])<=.25 and isinstance(color,tuple)
+                 and len(color) in (1,3) and all(math.isfinite(c) and 0<=c<=1 for c in color),
+                 "paragraph_start_heading_font_unresolved")
+            rgb=[round(c*255) for c in (color*3 if len(color)==1 else color)]
+            need(all(abs(a-b)<=1 for a,b in zip(rgb,geometry["source_heading_color_rgb"],strict=True)),
+                 "paragraph_start_heading_font_unresolved")
+            trace_sizes.append(size); trace_colors.append(tuple(rgb))
+    need(trace_sizes, "paragraph_start_heading_font_unresolved")
     for kind,bbox in page.get_bboxlog():
         painted=fitz.Rect(bbox)
         need(not painted.intersects(gap),"paragraph_start_gap_paint_unresolved")
@@ -254,7 +379,9 @@ def _gap(page, raw_page, row, geometry, point):
     need(pix.width>0 and pix.height>0 and min(pix.samples)==255,"paragraph_start_gap_raster_unresolved")
     visible_ink_region(page,rect)
     return {"gap_top_pt":top,"gap_bottom_pt":rect.y0,"gap_height_pt":rect.y0-top,
-            "first_body_heading_rect_pt":list(rect),"gap_paints":0,"gap_raster_all_white":True}
+            "first_body_heading_rect_pt":list(rect),"gap_paints":0,"gap_raster_all_white":True,
+            "observed_heading_sizes_pt":sorted(set(trace_sizes)),
+            "observed_heading_colors_rgb":[list(rgb) for rgb in sorted(set(trace_colors))]}
 
 
 def diagnose(docx, pdf, *, docx_sha256, pdf_sha256):
@@ -311,6 +438,7 @@ def diagnose(docx, pdf, *, docx_sha256, pdf_sha256):
                          and all(w in words for w in f[origin].get_text("words") if _inside(link["from"],_mid(w))),
                          "paragraph_start_annotation_coverage_unresolved")
                     used_links.add((origin,i))
+                    _row_box(doc,r,f[origin],link,rect)
                     point=_xyz(reader,f,origin,target,link)
                     info={"anchor":r["anchor"],"target_physical_page":target+1,"point_pt":point,
                           "source_paragraph":r["target_paragraph"],"point_kind":"text_box"}

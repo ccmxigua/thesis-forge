@@ -34,12 +34,27 @@ The narrow extra observation requires all of the following:
 - Explicit source `pageBreakBefore`, supported direct paragraph properties,
   a resolved non-indented heading style with bounded declared positive
   spacing before (at most 36 pt), standard body geometry and a single column.
-  Unknown style/section geometry, repeated source title or hidden text HOLD.
+  Unknown style/section geometry, repeated source title (including the strict
+  compact-text equivalence), unsupported bookmark-range attributes, or hidden
+  text HOLD. Only the bounded supported theme-font declaration subset is
+  considered; complex-script/RTL declarations, abnormal size, unknown run
+  properties and other inherited ambiguity HOLD.
+- Resolve the supported source size and declared RGB through the same style
+  chain. A theme accent is accepted only under its identity mapping and an
+  exact internal direct sRGB base. The optional supported shade uses HSL
+  luminance as described in [Microsoft's Word compatibility notes for color](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/8229a077-7fc8-4fba-96cc-c77b6a4fc768);
+  the derived RGB must agree with the declared cached value within one channel
+  step of rounding. Other transforms/mappings are unsupported. Every observed
+  heading trace fragment must agree with that declared RGB (one channel step)
+  and size (0.25 pt). This is not a proof of font-family/theme-renderer identity.
 - One complete internal row annotation; raw PDF direct `/Dest` numeric
   `/XYZ` page reference and operand values agree with the observed GoTo in a
   second parser, including an indirect annotation array if used. Conflicting
   actions, named destinations, null/viewport defaults, foreign link types,
-  duplicate annotations and incomplete/extraneous source coverage HOLD.
+  duplicate annotations and incomplete/extraneous source coverage HOLD. The
+  annotation must stay inside the physical source page and supported body
+  band, cover the complete row and have bounded vertical extension relative
+  to its measured height; a giant sheet- or margin-spanning rectangle HOLD.
 - The destination must be at the section's body-top bound (0.1 pt tolerance)
   and within 3 pt of the left body boundary; the whole visible target heading
   is a single full horizontal first body line at that boundary. Its leading

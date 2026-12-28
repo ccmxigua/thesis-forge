@@ -13,8 +13,9 @@ from pathlib import Path
 
 import fitz
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.oxml.ns import qn
+from lxml import etree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -22,7 +23,7 @@ from native_toc_folio_gate import audit_toc_folios
 from test_native_toc_folio_gate import docfile, node
 
 
-def source(path, *, page_break=True, spacing=24, partial=False, indent=False, duplicate_source=False, grid=False, hidden_default=False):
+def source(path, *, page_break=True, spacing=24, partial=False, indent=False, duplicate_source=False, grid=False, hidden_default=False, source_color=None, source_size=None, direction=None, compact_duplicate=False, table_bookmark=False, theme_base_color=None, theme_shade=None, theme_remap=False):
     docfile(path, page='3')
     d = Document(path)
     p = next(p for p in d.paragraphs if p.text == 'Afterword')
@@ -38,6 +39,26 @@ def source(path, *, page_break=True, spacing=24, partial=False, indent=False, du
         p._p.insert(2, start)  # moved after the sole text run
     if duplicate_source:
         d.add_heading('Afterword',1)
+    if compact_duplicate:
+        d.add_heading('After word',1)
+    if table_bookmark:
+        start=p._p.xpath('w:bookmarkStart')[0]
+        start.set(qn('w:colFirst'),'0'); start.set(qn('w:colLast'),'0')
+    if source_color is not None:
+        d.styles['Heading 1'].font.color.rgb=RGBColor.from_string(source_color)
+    if source_size is not None:
+        d.styles['Heading 1'].font.size=Pt(source_size)
+    if direction:
+        d.styles['Heading 1'].element.get_or_add_rPr().append(node(direction))
+    if theme_base_color is not None:
+        part=next(r.target_part for r in d.part.rels.values() if r.reltype.endswith('/theme'))
+        theme=etree.fromstring(part.blob)
+        accent=theme.xpath('a:themeElements/a:clrScheme/a:accent1/a:srgbClr',namespaces={'a':'http://schemas.openxmlformats.org/drawingml/2006/main'})[0]
+        accent.set('val',theme_base_color); part._blob=etree.tostring(theme)
+    if theme_shade is not None:
+        d.styles['Heading 1'].element.xpath('w:rPr/w:color')[0].set(qn('w:themeShade'),theme_shade)
+    if theme_remap:
+        d.settings.element.xpath('w:clrSchemeMapping')[0].set(qn('w:accent1'),'accent2')
     if grid:
         d.sections[0]._sectPr.xpath('w:docGrid')[0].set(qn('w:charSpace'),'4096')
     if hidden_default:
@@ -48,7 +69,7 @@ def source(path, *, page_break=True, spacing=24, partial=False, indent=False, du
 def print_pdf(path, *, point=(88,72), target_page=2, extra='', duplicate_title=False,
               missing_link=False, duplicate_link=False, external=False, coverage=False,
               footer='3', hidden=False, blank_overlay=False, overpaint=False,
-              action=False, fit_dest=False, extra_scope=False, crossline=False, indirect_annots=False, conflicting_action=False, null_y=False):
+              action=False, fit_dest=False, extra_scope=False, crossline=False, indirect_annots=False, conflicting_action=False, null_y=False, heading_color=(54/255,95/255,145/255), heading_size=14, source_rect_override=None):
     scratch = path.with_name('build.pdf')
     d = fitz.open()
     p = d.new_page(width=612,height=792)
@@ -63,7 +84,7 @@ def print_pdf(path, *, point=(88,72), target_page=2, extra='', duplicate_title=F
         p.insert_text((90,220),'Afterword')
     p.insert_text((300,760),'2')
     p = d.new_page(width=612,height=792)
-    p.insert_text((90,105 if crossline else 100),'Afterword',fontsize=14,render_mode=3 if hidden else 0)
+    p.insert_text((90,105 if crossline else 100),'Afterword',fontsize=heading_size,color=heading_color,render_mode=3 if hidden else 0)
     p.insert_text((90,135),'Ordinary body')
     p.insert_text((300,760),footer)
     if extra:
@@ -86,7 +107,7 @@ def print_pdf(path, *, point=(88,72), target_page=2, extra='', duplicate_title=F
         for link in d[0].get_links():
             if link['kind']!=fitz.LINK_GOTO or action:
                 continue
-            x0,y0,x1,y1 = link['from']
+            x0,y0,x1,y1 = source_rect_override or tuple(link['from'])
             page_ref = d[link['page']].xref
             dest = f'{page_ref} 0 R /Fit' if fit_dest else f'{page_ref} 0 R /XYZ {point[0]} {"null" if null_y else 792-point[1]} 0'
             extra_action=" /A << /S /URI /URI (https://example.invalid) >>" if conflicting_action else ""
@@ -176,6 +197,30 @@ class TocParagraphStartTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs):
                 _,out=self.run_case(source_args=kwargs)
                 self.assertEqual(out['status'],'hold',out)
+
+    def test_independent_source_style_and_coverage_counterexamples(self):
+        for kwargs in ({'source_color':'FFFFFF'},{'source_size':.5},{'direction':'rtl'},
+                       {'direction':'cs'},{'compact_duplicate':True}):
+            with self.subTest(kwargs=kwargs):
+                _,out=self.run_case(source_args=kwargs)
+                self.assertEqual(out['status'],'hold',out)
+        for kwargs in ({'heading_color':(0,0,0)},{'heading_size':10},
+                       {'source_rect_override':(-500,142,10000,160)},
+                       {'source_rect_override':(0,142,612,160)},
+                       {'source_rect_override':(88,142,250,185)}):
+            with self.subTest(kwargs=kwargs):
+                _,out=self.run_case(pdf_args=kwargs)
+                self.assertEqual(out['status'],'hold',out)
+
+    def test_theme_cache_must_not_mask_changed_theme_or_mapping(self):
+        for kwargs in ({'theme_base_color':'FFFFFF'},{'theme_shade':'01'},{'theme_remap':True}):
+            with self.subTest(kwargs=kwargs):
+                _,out=self.run_case(source_args=kwargs)
+                self.assertEqual(out['status'],'hold',out)
+
+    def test_ordinary_body_bookmark_rejects_table_specific_range(self):
+        _,out=self.run_case(source_args={'table_bookmark':True})
+        self.assertEqual(out['status'],'hold',out)
 
     def test_conflicting_action_and_viewer_default_are_not_exact_xyz(self):
         for kwargs in ({'conflicting_action':True},{'null_y':True}):

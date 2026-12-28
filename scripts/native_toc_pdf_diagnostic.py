@@ -191,7 +191,7 @@ def heading_and_footer(pdf, section, candidates, usable, issues):
     return 1, heading, token
 
 
-def link_issues(row, heading, issues):
+def link_issues(row, heading, issues, geometry_notices):
     destinations = set()
     n = len(row["label"])
     for hit in row["annotations"]:
@@ -211,8 +211,18 @@ def link_issues(row, heading, issues):
             issues.append("label_destination_outside_heading")
         if len(hit["glyph_indices"]) < n:
             issues.append("partial_label_glyph_coverage")
+        if hit["hits_label_center"] is False:
+            issues.append("label_center_outside_link")
         if hit["hits_word_center"] is False:
-            issues.append("label_word_midpoint_outside_link")
+            # PDF tokenization may combine the actual folio with a long
+            # leader and even part of the title. Its midpoint is not the
+            # folio midpoint; preserve the geometry as an observation, not
+            # a failed hit on the folio. Every actual glyph and competing
+            # annotation is still checked above.
+            if row["label_is_one_word"] is False:
+                geometry_notices.append("merged_word_midpoint_not_label_midpoint")
+            else:
+                issues.append("label_word_midpoint_outside_link")
     if not destinations:
         issues.append("no_label_goto")
     if len(destinations) > 1:
@@ -231,7 +241,7 @@ def observations(pdf, doc, source_rows, titles):
     results = []
     for saved in source_rows:
         name, target = literal(saved["title"]), literal(saved["target"])
-        issues = []
+        issues, geometry_notices = [], []
         if name != target:
             issues.append("saved_title_target_mismatch")
         if names[name] != 1 or targets[target] != 1:
@@ -269,7 +279,7 @@ def observations(pdf, doc, source_rows, titles):
             pdf, sections[saved["target_section"] - 1] if sections else None,
             headings[target], not issues, issues)
         if row:
-            link_issues(row, heading, issues)
+            link_issues(row, heading, issues, geometry_notices)
         cache = saved["cached_folio"]
         if label and label != cache:
             issues.append("pdf_label_cache_mismatch")
@@ -284,6 +294,7 @@ def observations(pdf, doc, source_rows, titles):
             "pdf_label_matches_footer": label == footer if label and footer else None,
             "cache_matches_footer": cache == footer if footer else None,
             "issues": list(dict.fromkeys(issues)),
+            "geometry_notices": list(dict.fromkeys(geometry_notices)),
         })
     return {"page_count": len(pages), "pages": pages, "section_issue": section_issue,
             "directory_titles": title_stats, "rows": results}

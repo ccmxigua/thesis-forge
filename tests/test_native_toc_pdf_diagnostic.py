@@ -70,8 +70,9 @@ def make_pdf(path, *, token="VII", bottom="VII", dot_leader=True, title_gap=12, 
                 p.insert_link({"kind": fitz.LINK_GOTO, "from": rect, "page": 1, "to": fitz.Point(*point)})
             if extra == "conflict":
                 p.insert_link({"kind": fitz.LINK_GOTO, "from": box, "page": 0, "to": fitz.Point(72, 105)})
-            if extra == "partial":
-                part = fitz.Rect(box.x0, box.y0, box.x0 + box.width / 2, box.y1)
+            if extra in {"partial", "midpoint-miss"}:
+                fraction = 1/2 if extra == "partial" else 1/4
+                part = fitz.Rect(box.x0, box.y0, box.x0 + box.width * fraction, box.y1)
                 p.insert_link({"kind": fitz.LINK_GOTO, "from": part, "page": 1, "to": fitz.Point(*point)})
             other = box if extra == "overlap-uri" else fitz.Rect(72, 263, 180, 289)
             if extra == "boundary-uri":
@@ -160,9 +161,33 @@ class PdfObservationTests(unittest.TestCase):
         self.assertTrue(r["pdf_label_matches_cache"])
         self.assertTrue(r["pdf_label_matches_footer"])
         self.assertTrue(r["cache_matches_footer"])
-        self.assertIn("label_word_midpoint_outside_link", r["issues"])
+        self.assertNotIn("label_word_midpoint_outside_link", r["issues"])
+        self.assertEqual(r["geometry_notices"], ["merged_word_midpoint_not_label_midpoint"])
         self.assertEqual(audit_toc_folios(self.b, self.pdf), strict)
         self.assertEqual(items, {f: sha(f) for f in self.folder.iterdir()})
+
+    def test_merged_word_midpoint_notice_is_propagated_to_boundary_report(self):
+        make_pdf(self.pdf)
+        q = self.call(after_pdf=self.pdf, after_pdf_sha=sha(self.pdf),
+                      pdf_origin="export", post_pdf_docx=self.c, target_boundaries=True)
+        self.assertEqual(q["status"], "diagnostic_only", q["findings"])
+        b = q["after"]["target_boundaries"]["rows"][0]
+        self.assertEqual(b["geometry_notices"], ["merged_word_midpoint_not_label_midpoint"])
+        self.assertNotIn("label_word_midpoint_outside_link", b["issues"])
+        self.assertEqual(b["physical_page"], 2)
+        self.assertEqual(b["printed_footer"], "VII")
+        for name in FALSE_FLAGS:
+            self.assertFalse(q[name])
+
+    def test_actual_number_word_midpoint_and_partial_glyph_miss_remain_issues(self):
+        docfile(self.b, page="625")
+        make_pdf(self.pdf, token="625", bottom="625", dot_leader=False, extra="midpoint-miss")
+        r = self.observations()["rows"][0]
+        self.assertTrue(r["row"]["label_is_one_word"])
+        self.assertIn("label_word_midpoint_outside_link", r["issues"])
+        self.assertIn("partial_label_glyph_coverage", r["issues"])
+        self.assertIn("label_center_outside_link", r["issues"])
+        self.assertEqual(r["geometry_notices"], [])
 
     def test_isolated_title_separate_number_word_and_no_path_or_uri_leakage(self):
         make_pdf(self.pdf, dot_leader=False, title_gap=49)

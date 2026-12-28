@@ -292,7 +292,8 @@ def target_boundary_report(doc, saved, sections_seen, source_issue, pdf=None):
             "cached_equals_physical_page": None if page is None else value == str(page),
             "cached_equals_previous_physical_page": None if page is None or page < 2 else value == str(page-1),
             "cached_equals_printed_footer": None if footer is None else value == footer,
-            "same_page_other_anchors": None, "issues": issues, "editor_click": None,
+            "same_page_other_anchors": None, "issues": issues,
+            "geometry_notices": hit["geometry_notices"] if hit else [], "editor_click": None,
         })
     for report in reports:
         if report["physical_page"] is not None:

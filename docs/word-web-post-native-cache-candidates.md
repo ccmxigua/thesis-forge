@@ -431,8 +431,18 @@ from the upper left, 1-based physical pages and 1-based glyph indices.
   `issues` for ink, document size, title, destination or value discrepancies.
 - `annotations` gives the PDF rectangles, internal targets and the glyph
   centers they contain. A whole-folio center, an individual glyph center
-  and the midpoint of a word containing leaders can differ. The tool never
-  opens an action or emits an external link target.
+  and the midpoint of a word containing leaders can differ. If extraction
+  combines a folio with the leaders or title, a missed midpoint of that
+  combined word is recorded under `geometry_notices` as
+  `merged_word_midpoint_not_label_midpoint`; this is not evidence of a
+  missed folio center. Retain the original `hits_word_center`,
+  `label_is_one_word` and all glyph positions. `issues` still records an
+  actual missed folio center, partial glyph coverage, a missed midpoint of
+  a separately extracted folio word, non-GoTo overlap and destination
+  discrepancies. The same notices are propagated to the optional target
+  boundary report. This is only PDF geometry; the strict PDF gate and
+  native/editor gates are unchanged. The tool never opens an action or
+  emits an external link target.
 - A body-heading candidate requires an unambiguous, matching source row and
   target, compatible page dimensions and a single matching body line. A
   footer candidate requires a single folio word and an independent ink

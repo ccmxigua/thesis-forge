@@ -148,6 +148,58 @@ def test_wrong_physical_sheet_hold(fixture,tmp_path):
 def test_formal_cli_and_malformed_receipt(fixture,tmp_path):
  import subprocess
  s,p,a,f=fixture;out=tmp_path/'cli.docx';record=tmp_path/'receipt.json';record.write_text(json.dumps(receipt(fixture)))
- cmd=[sys.executable,'-B',str(Path(__file__).resolve().parents[1]/'scripts'/'post_native_body_ref_cache_candidate.py'),str(s),'--pdf',str(p),'--post',str(a),'--attempt',str(f),'--receipt',str(record),'--destination',str(out),'--synthetic']
+ cmd=[sys.executable,'-B',str(Path(__file__).resolve().parents[1]/'scripts'/'post_native_body_ref_cache_candidate.py'),str(s),'--pdf',str(p),'--post',str(a),'--attempt',str(f),'--receipt',str(record),'--receipt-sha256',h(record),'--destination',str(out),'--synthetic']
  r=subprocess.run(cmd,capture_output=True,text=True);assert r.returncode==0 and json.loads(r.stdout)['status']=='candidate_requires_native_review' and out.exists()
- out.unlink();record.write_text('{broken');r=subprocess.run(cmd,capture_output=True,text=True);assert r.returncode==2 and json.loads(r.stdout)['status']=='hold' and not out.exists()
+ out.unlink();record.write_text('{broken');cmd[cmd.index('--receipt-sha256')+1]=h(record);r=subprocess.run(cmd,capture_output=True,text=True);assert r.returncode==2 and json.loads(r.stdout)['status']=='hold' and not out.exists()
+
+@pytest.mark.parametrize('case',['duplicate_key','nonfinite'])
+def test_cli_strict_receipt_boundary(fixture,tmp_path,case):
+ import subprocess
+ s,p,a,f=fixture;out=tmp_path/'cli-unsafe.docx';record=tmp_path/'receipt-bad.json';raw=json.dumps(receipt(fixture))
+ if case=='duplicate_key':raw='{"source_sha256":"wrong",'+raw[1:]
+ else:raw='{"unexpected":NaN,'+raw[1:]
+ record.write_text(raw)
+ cmd=[sys.executable,'-B',str(Path(__file__).resolve().parents[1]/'scripts'/'post_native_body_ref_cache_candidate.py'),str(s),'--pdf',str(p),'--post',str(a),'--attempt',str(f),'--receipt',str(record),'--receipt-sha256',h(record),'--destination',str(out),'--synthetic']
+ r=subprocess.run(cmd,capture_output=True,text=True)
+ assert r.returncode==2 and json.loads(r.stdout)['status']=='hold' and not out.exists(),r.stdout
+
+@pytest.mark.parametrize('case',['wrong_sha','symlink','receipt_changed','receipt_payload_mismatch','wrong_int_type','unexpected_key','unbound_native','path_sha_unpaired','receipt_source_alias','nested_duplicate'])
+def test_exact_receipt_custody(fixture,tmp_path,monkeypatch,case):
+ import post_native_body_ref_cache_candidate as m
+ s,p,a,f=fixture;rec=receipt(fixture);path=tmp_path/'bound-receipt.json';path.write_text(json.dumps(rec));out=tmp_path/'custody.docx'
+ sha=h(path);synthetic=True
+ if case=='wrong_sha':sha='0'*64
+ elif case=='symlink':
+  real=path.with_suffix('.real.json');path.rename(real);path.symlink_to(real)
+ elif case=='receipt_changed':
+  old=m.proof_pdf
+  def changed(*args,**kwargs):
+   old(*args,**kwargs);path.write_bytes(path.read_bytes()+b' ')
+  monkeypatch.setattr(m,'proof_pdf',changed)
+ elif case=='receipt_payload_mismatch':rec['object_alias']='OtherObject'
+ elif case=='wrong_int_type':
+  rec['rows'][0]['target_paragraph']=float(rec['rows'][0]['target_paragraph']);path.write_text(json.dumps(rec));sha=h(path)
+ elif case=='unexpected_key':
+  rec['unexpected']='unknown';path.write_text(json.dumps(rec));sha=h(path)
+ elif case=='unbound_native':
+  synthetic=False;rec.update(synthetic=False,app='wps_web',operator='a',file_verifier='b',independent_browser_observation=False,independent_file_verification=True);path=sha=None
+ elif case=='path_sha_unpaired':sha=None
+ elif case=='receipt_source_alias':path=s;sha=h(s)
+ elif case=='nested_duplicate':
+  raw=path.read_text();path.write_text(raw.replace('"target":', '"target":"bad", "target":',1));sha=h(path)
+ result=m.prepare(s,p,a,f,rec,out,synthetic=synthetic,receipt_path=path,expected_receipt_sha256=sha)
+ assert result['status']=='hold' and not out.exists(),result
+
+def test_exact_receipt_api_positive(fixture,tmp_path):
+ s,p,a,f=fixture;r=receipt(fixture);record=tmp_path/'receipt.json';record.write_text(json.dumps(r));out=tmp_path/'candidate.docx'
+ res=prepare(s,p,a,f,r,out,synthetic=True,receipt_path=record,expected_receipt_sha256=h(record))
+ assert res['status']=='candidate_requires_native_review' and res['native_verified'] is False
+ assert res['receipt_sha256']==h(record) and res['source_sha256']==h(s) and res['native_observer_authenticated'] is False
+
+@pytest.mark.parametrize('verifier',['same-reviewer ','Same-Reviewer',' same-reviewer'])
+def test_native_receipt_role_alias_hold(fixture,tmp_path,verifier):
+ s,p,a,f=fixture;r=receipt(fixture)
+ r.update(synthetic=False,app='wps_web',operator='same-reviewer',file_verifier=verifier,independent_browser_observation=False,independent_file_verification=True)
+ record=tmp_path/'receipt.json';record.write_text(json.dumps(r));out=tmp_path/'unsafe.docx'
+ result=prepare(s,p,a,f,r,out,receipt_path=record,expected_receipt_sha256=h(record))
+ assert result['status']=='hold' and not out.exists(),result

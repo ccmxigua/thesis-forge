@@ -9,7 +9,11 @@ export/print, and a third standard download after an actual attempted native
 field refresh. The three DOCX payloads must be exactly equal, and the native
 PDF must be immutable. Native observations identify the private same-object
 alias, approved application, refresh outcome, operator and separate file
-verifier; file verification is not independent browser observation.
+verifier; file verification is not independent browser observation. The operator and
+file-verifier role IDs must be distinct stable ASCII protocol identifiers;
+whitespace and case aliases are rejected. These are declared identifiers,
+not authenticated independent identities, and native_observer_authenticated
+remains false.
 Synthetic tests are explicitly labeled synthetic and cannot pass native gates.
 
 First use the read-only inventory:
@@ -26,12 +30,16 @@ physical page of the native stale line). The receipt schema is
 `operator`, `file_verifier`, `independent_browser_observation: false`,
 `independent_file_verification: true`, and `rows`. All inventory keys in
 each row are exact, not manually transcribed or guessed; add only `page`.
+The exact UTF-8 receipt SHA-256 is required. Duplicate JSON keys, non-finite
+numbers, unknown fields, symlink receipts, mismatched bytes or receipt changes
+during proof are rejected before creating a candidate.
 Then:
 
 ```sh
 python3 -B scripts/post_native_body_ref_cache_candidate.py source.docx \
   --pdf native.pdf --post after-print.docx --attempt after-native-update.docx \
-  --receipt receipt.json --destination isolated-new-candidate.docx
+  --receipt receipt.json --receipt-sha256 EXACT_RECEIPT_SHA256 \
+  --destination isolated-new-candidate.docx
 ```
 
 Only literal no-switch complex REF controls in otherwise plain visible

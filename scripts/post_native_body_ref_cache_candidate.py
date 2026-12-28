@@ -17,6 +17,7 @@ from post_native_bookmark_candidate import (W,DOC,XMLSPACE,check_bookmark_write_
 from saved_docx_guard import check_style_defaults,check_visibility,check_title_runs
 from toc_refresh import collect_field_ranges,flatten_fields
 from native_toc_folio_gate import visible_ink_region,require_print_frames
+from semantic_contract import strict_json_loads,canonical_json
 
 def need(ok,code):
  if not ok:raise ValueError(code)
@@ -104,8 +105,8 @@ def bind(raw):
   return d,rows,bound,protection
 def inventory(source):
  try:
-  _,rows,_,protection=bind(get(source));return dict(status='inventory_only',rows=rows,protection=protection,native_verified=False)
- except Exception as e:return dict(status='hold',rows=[],findings=[str(e)],native_verified=False)
+  _,rows,_,protection=bind(get(source));return dict(status='inventory_only',rows=rows,protection=protection,native_verified=False,native_observer_authenticated=False)
+ except Exception as e:return dict(status='hold',rows=[],findings=[str(e)],native_verified=False,native_observer_authenticated=False)
 def patch(xml,doc,bound,rows):
  need(b'<!DOCTYPE' not in xml,'ref_dtd_unsupported')
  nodes=list(doc._element.body.iter(W+'t'));wanted={nodes.index(n):(escape(r['cached']).encode(),escape(r['target_text']).encode()) for n,r in zip(bound,rows) if r['cached']!=r['target_text']}
@@ -163,21 +164,39 @@ def proof_pdf(raw,rows,doc=None):
    line=r['line'];hits=[(i,b) for i,s,b in lines if s==line]
    need(len(hits)==1 and hits[0][0]==r['page'] and [i for i,s in second if s==line]==[r['page']],'ref_pdf_exact_visible_line_unresolved')
    visible_ink_region(pdf[r['page']-1],hits[0][1])
-def prepare(source,pdf,post,attempt,receipt,destination,*,synthetic=False):
- result=dict(status='hold',native_verified=False,native_live_update_pass=False,submission_ready=False,findings=[]);tmp=None
+def prepare(source,pdf,post,attempt,receipt,destination,*,synthetic=False,receipt_path=None,expected_receipt_sha256=None):
+ result=dict(status='hold',native_verified=False,native_live_update_pass=False,native_observer_authenticated=False,submission_ready=False,findings=[]);tmp=None
  try:
   paths=[Path(x) for x in (source,pdf,post,attempt)];dest=Path(destination)
   need(len({p.resolve() for p in paths})==4 and len({p.stat().st_ino for p in paths})==4,'ref_distinct_readbacks_required')
   need(not dest.exists() and not dest.is_symlink() and dest.suffix=='.docx','ref_new_destination_required')
   raw,praw,araw,fraw=map(get,paths)
+  # Formal calls bind the precise immutable UTF-8 receipt payload. Synthetic
+  # unit-level API controls may omit it, but the actual native path may not.
+  rraw=None;rp=None
+  need((receipt_path is None)==(expected_receipt_sha256 is None),'ref_receipt_path_sha_pair_required')
+  need(synthetic or receipt_path is not None,'ref_native_exact_receipt_required')
+  if receipt_path is not None:
+   rp=Path(receipt_path);need(rp.resolve() not in {x.resolve() for x in paths+[dest]} and rp.stat().st_ino not in {x.stat().st_ino for x in paths},'ref_receipt_distinct_source_required')
+   rraw=get(rp)
+   need(digest(rraw)==expected_receipt_sha256,'ref_receipt_sha_mismatch')
+   parsed=strict_json_loads(rraw.decode('utf-8'))
+   need(type(parsed) is dict and canonical_json(parsed)==canonical_json(receipt),'ref_receipt_payload_mismatch')
+  required={'schema','synthetic','app','object_alias','source_sha256','pdf_sha256','post_sha256','attempt_sha256','native_update_outcome','rows'}
+  if not synthetic:required|={'operator','file_verifier','independent_browser_observation','independent_file_verification'}
+  need(type(receipt) is dict and set(receipt)==required and type(receipt.get('object_alias')) is str and bool(receipt['object_alias'].strip()),'ref_receipt_schema_unresolved')
   need(raw==araw==fraw,'ref_native_version_mismatch')
   expected={k:digest(v) for k,v in zip(('source_sha256','pdf_sha256','post_sha256','attempt_sha256'),(raw,praw,araw,fraw))}
   need(all(receipt.get(k)==v for k,v in expected.items()) and receipt.get('schema')=='thesis-body-ref-cache-v1' and receipt.get('synthetic') is synthetic and receipt.get('native_update_outcome')=='stale_unavailable' and bool(receipt.get('object_alias')),'ref_receipt_unresolved')
   need(receipt.get('app')==('synthetic' if synthetic else 'wps_web'),'ref_app_unresolved')
   if not synthetic:
-   need(receipt.get('operator') and receipt.get('file_verifier') and receipt['operator']!=receipt['file_verifier'] and receipt.get('independent_browser_observation') is False and receipt.get('independent_file_verification') is True,'ref_observation_scope_unresolved')
+   operator,verifier=receipt.get('operator'),receipt.get('file_verifier')
+   # These are declared stable protocol identifiers, not authenticated
+   # humans. Reject whitespace/case aliases and confusable free-form names.
+   valid_id=lambda v:type(v) is str and bool(re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',v))
+   need(valid_id(operator) and valid_id(verifier) and operator.casefold()!=verifier.casefold() and receipt.get('independent_browser_observation') is False and receipt.get('independent_file_verification') is True,'ref_observation_scope_unresolved')
   d,rows,bound,protection=bind(raw);stale=[r for r in rows if r['cached']!=r['target_text']]
-  rr=receipt.get('rows');need(stale and isinstance(rr,list) and len(rr)==len(stale) and [{k:v for k,v in r.items() if k!='page'} for r in rr]==stale and all(type(r.get('page')) is int and r['page']>0 for r in rr),'ref_exact_stale_scope_unresolved')
+  rr=receipt.get('rows');need(stale and isinstance(rr,list) and len(rr)==len(stale) and canonical_json([{k:v for k,v in r.items() if k!='page'} for r in rr])==canonical_json(stale) and all(type(r.get('page')) is int and r['page']>0 for r in rr),'ref_exact_stale_scope_unresolved')
   proof_pdf(praw,rr,d)
   with ZipFile(BytesIO(raw)) as z:
    xml=patch(z.read(DOC),d,bound,rows)
@@ -190,18 +209,22 @@ def prepare(source,pdf,post,attempt,receipt,destination,*,synthetic=False):
   data=tmp.read_bytes();_,after,_,mode=bind(data)
   need(mode==protection and after==[dict(r,cached=r['target_text'],line=r['prefix']+r['target_text']+r['suffix']) if r['cached']!=r['target_text'] else r for r in rows],'ref_candidate_rebind_failed')
   need([get(p) for p in paths]==[raw,praw,araw,fraw],'ref_source_changed')
-  os.link(tmp,dest);result.update(status='candidate_requires_native_review',candidate_sha256=digest(data),changed_parts=[DOC],changed_nodes=len(stale),exact_inverse_xml=True,rows=rr,protection=protection)
+  if rp is not None:need(get(rp)==rraw and digest(rraw)==expected_receipt_sha256,'ref_receipt_changed_during_proof')
+  os.link(tmp,dest);result.update(status='candidate_requires_native_review',candidate_sha256=digest(data),changed_parts=[DOC],changed_nodes=len(stale),exact_inverse_xml=True,rows=rr,protection=protection,receipt_sha256=expected_receipt_sha256,**expected)
  except Exception as e:result['findings'].append(str(e))
  finally:
   if tmp is not None:tmp.unlink(missing_ok=True)
  return result
 
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('source');p.add_argument('--inventory-only',action='store_true');p.add_argument('--pdf');p.add_argument('--post');p.add_argument('--attempt');p.add_argument('--receipt');p.add_argument('--destination');p.add_argument('--synthetic',action='store_true');a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('source');p.add_argument('--inventory-only',action='store_true');p.add_argument('--pdf');p.add_argument('--post');p.add_argument('--attempt');p.add_argument('--receipt');p.add_argument('--receipt-sha256');p.add_argument('--destination');p.add_argument('--synthetic',action='store_true');a=p.parse_args()
  if a.inventory_only:r=inventory(a.source)
  else:
-  if not all((a.pdf,a.post,a.attempt,a.receipt,a.destination)):p.error('exact paired source, PDF, post-readback, attempt-readback, receipt and new destination required')
-  try:r=prepare(a.source,a.pdf,a.post,a.attempt,json.loads(Path(a.receipt).read_text()),a.destination,synthetic=a.synthetic)
-  except (OSError,ValueError) as e:r=dict(status='hold',native_verified=False,native_live_update_pass=False,submission_ready=False,findings=[str(e)])
+  if not all((a.pdf,a.post,a.attempt,a.receipt,a.receipt_sha256,a.destination)):p.error('exact paired source, PDF, post-readback, attempt-readback, receipt SHA and new destination required')
+  try:
+   raw=get(a.receipt);need(digest(raw)==a.receipt_sha256,'ref_receipt_sha_mismatch')
+   record=strict_json_loads(raw.decode('utf-8'))
+   r=prepare(a.source,a.pdf,a.post,a.attempt,record,a.destination,synthetic=a.synthetic,receipt_path=a.receipt,expected_receipt_sha256=a.receipt_sha256)
+  except (OSError,ValueError) as e:r=dict(status='hold',native_verified=False,native_live_update_pass=False,native_observer_authenticated=False,submission_ready=False,findings=[str(e)])
  print(json.dumps(r,ensure_ascii=False,indent=2));return 2 if r['status']=='hold' else 0
 if __name__=='__main__':raise SystemExit(main())

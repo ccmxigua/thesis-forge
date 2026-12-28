@@ -304,7 +304,7 @@ def anchor_table(body):
     return ({x.get(W+'name'):x for x in body.iter(W+'bookmarkStart')},
             {x.get(W+'id'):x for x in body.iter(W+'bookmarkEnd')})
 
-def full_plain_target(side,name):
+def full_plain_target(side,name,*,unique_text=True):
     body=side['body'];starts,ends=side['starts'],side['ends']
     need(name in starts,'bookmark_requested_name_missing')
     m=starts[name];end=ends.get(m.get(W+'id'));need(end is not None,'bookmark_range_unpaired')
@@ -332,15 +332,40 @@ def full_plain_target(side,name):
                  and set(mark.attrib)=={W+'name',W+'id'} and set(stop.attrib)=={W+'id'},
                  'bookmark_overlap_unresolved')
     target=text(p)
-    need(target==r[-1].text and sum(text(q)==target for q in body.iter(W+'p'))==1,
-         'bookmark_target_text_not_unique')
+    need(target==r[-1].text,'bookmark_target_plain_text_unresolved')
+    if unique_text:
+        need(sum(text(q)==target for q in body.iter(W+'p'))==1,'bookmark_target_text_not_unique')
     need(p in side['lineage_positions'] and p in side['mapping'],'bookmark_target_lineage_unresolved')
     check_visibility(p,side['styles'])
     return dict(node=p,run=r,paragraph_text_sha256=digest(target.encode()),range_text_sha256=digest(r[-1].text.encode()),
                 section=side['mapping'][p]+1,lineage_position=side['lineage_positions'][p],
                 xpath=p.getroottree().getpath(p),name=name,old_id=m.get(W+'id'))
 
-def load_side(path,expected,requested):
+def literal_ref_target(code):
+    """Only the supported literal REF target; no position/number switches."""
+    m=re.fullmatch(r'\s*REF\s+(?:"([^"]+)"|([^\s"\\]+))(?:\s+\\h)?\s*',code,re.I)
+    need(m,'bookmark_literal_ref_syntax_unresolved')
+    name=m[1] or m[2]
+    need(re.fullmatch(NAME,name),'bookmark_literal_ref_syntax_unresolved')
+    return name
+
+def structural_heading_target(target,styles):
+    p=target['node']
+    direct=p.find(W+'pPr/'+W+'outlineLvl')
+    if direct is not None:return direct.get(W+'val') in tuple(str(i) for i in range(9))
+    sid=p.find(W+'pPr/'+W+'pStyle')
+    if sid is None:return False
+    from word_web_header_candidate import style_chain
+    for style in style_chain(sid.get(W+'val'),styles):
+        level=style.element.find(W+'pPr/'+W+'outlineLvl')
+        if level is not None:return level.get(W+'val') in tuple(str(i) for i in range(9))
+    return False
+
+def load_side(path,expected,requested,*,structural_toc_targets=False,allowed_literal_ref_targets=()):
+    # The structural duplicate-title mode is exclusively for source-first
+    # prevention; R37 cross-version recovery retains the unique-text proof.
+    need(not allowed_literal_ref_targets or structural_toc_targets,'bookmark_literal_ref_scope_unresolved')
+
     raw=Path(path).read_bytes();need(digest(raw)==expected,'bookmark_source_sha_mismatch')
     with ZipFile(BytesIO(raw)) as z:
         mode=check_bookmark_write_scope(z)
@@ -397,7 +422,7 @@ def load_side(path,expected,requested):
                  'bookmark_toc_nested_scope_unsupported')
             a,sw=local_anchor(f,'HYPERLINK');b,sw2=local_anchor(g,'PAGEREF')
             need(a==b and not sw and sw2 and folio(''.join(g['cached_text'])),'bookmark_toc_anchor_mismatch')
-            t=full_plain_target(side,a)
+            t=full_plain_target(side,a,unique_text=not structural_toc_targets)
             need(digest(''.join(f['cached_text']).encode())==t['paragraph_text_sha256'],'bookmark_toc_target_text_mismatch')
             rows.append((a,t))
         # Verify excluded paragraphs contain only the recognized outer field and
@@ -410,8 +435,27 @@ def load_side(path,expected,requested):
             exact+=frame(f)+[('t',''.join(f['cached_text'])),('tab',())]+frame(g)+[('t',''.join(g['cached_text']))]+field_end+field_end
         exact+=field_end
         need(list(token for p in scope for token in p_tokens(p))==exact,'bookmark_toc_excluded_scope_not_exact')
-        need(rows and len({a for a,t in rows})==len(rows) and len({t['paragraph_text_sha256'] for a,t in rows})==len(rows),
-             'bookmark_toc_target_duplicate')
+        need(rows and len({a for a,t in rows})==len(rows),'bookmark_toc_target_duplicate')
+        if structural_toc_targets:
+            # A same-source exact explicit bookmark identity does not require
+            # unique title text. All duplicate occurrences must themselves
+            # be explicit different TOC target paragraphs, in different
+            # sections with structural heading outline, not guessed prose.
+            need(len({t['lineage_position'] for _,t in rows})==len(rows),
+                 'bookmark_structural_target_duplicate')
+            from collections import defaultdict
+            groups=defaultdict(list)
+            for _,target in rows:groups[text(target['node'])].append(target)
+            for value,targets in groups.items():
+                occurrences={p for p in body.iter(W+'p') if text(p)==value}
+                need(occurrences=={t['node'] for t in targets},
+                     'bookmark_structural_unowned_duplicate')
+                if len(targets)>1:
+                    need(len({t['section'] for t in targets})==len(targets) and
+                         all(structural_heading_target(t,styles) for t in targets),
+                         'bookmark_structural_duplicate_heading_unresolved')
+        else:
+            need(len({t['paragraph_text_sha256'] for a,t in rows})==len(rows),'bookmark_toc_target_duplicate')
         standalone=standalone_targets(path,expected)
         refs=standalone['references']
         direct=[f for f in roots if f['opcode'] in ('HYPERLINK','PAGEREF')]
@@ -430,6 +474,13 @@ def load_side(path,expected,requested):
         def mentions(s):return bool(names.intersection(x.casefold() for x in re.findall(NAME,s or '')))
         for f in roots:
             if f not in direct and f is not tc:
+                if structural_toc_targets and f['opcode']=='REF' and any(mentions(inst(k)) for k in flatten_fields([f])):
+                    target=literal_ref_target(inst(f))
+                    need(target in allowed_literal_ref_targets and not f['children'] and not f['simple_fields'] and not f['unsafe']
+                         and direct_p(f['begin'],body) is direct_p(f['end'],body),
+                         'bookmark_literal_ref_scope_unresolved')
+                    check_visibility(direct_p(f['begin'],body),styles)
+                    continue
                 need(not any(mentions(inst(k)) for k in flatten_fields([f])),
                      'bookmark_other_field_targets_unsupported')
         for member in z.namelist():

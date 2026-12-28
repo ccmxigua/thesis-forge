@@ -269,6 +269,16 @@ are separate bounded preparation workflows only. The TOC fallback requires
 a separately bound exact native PDF and full independently observed row/folio
 map validated against the actual PDF; no screenshot-only or inferred offset
 substitution. Neither fallback supplies a native or release PASS.
+Before an explicitly requested WPS whole-table refresh of an existing or
+imported editable DOCX, check for shared automatic TOC and independent
+reference targets using the [source-first shared-anchor preflight](docs/pre-native-toc-anchor-separation.md).
+Do not interpret an unsupported or incomplete inventory as absence. If the
+source is strictly eligible and the owner authorizes an isolated candidate,
+assign distinct automatic-only targets while preserving independent fields;
+then require the actual native whole-table update, save/reopen and link/PDF
+checks. Never relax the existing native gates, write restrictions or school
+numbering contract.
+
 For an owner-authorized isolated anonymous whole-table-refresh case with
 standalone local references that actually lost their exact targets, see the
 [bounded post-refresh bookmark recovery candidate](docs/post-native-bookmark-recovery.md).

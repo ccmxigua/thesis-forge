@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.25-candidate-r27-toc-boundaries",
+  "version": "1.0.4-rc.26-candidate-r41-paragraph-start-diagnostic",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -447,7 +447,10 @@
     "scripts/toc_end_control_alias_diagnostic.py",
     "tests/test_toc_end_control_alias_diagnostic.py",
     "docs/toc-end-control-alias-diagnostic.md",
-    "docs/pre-native-toc-anchor-separation.md"
+    "docs/pre-native-toc-anchor-separation.md",
+    "scripts/toc_paragraph_start_diagnostic.py",
+    "tests/test_toc_paragraph_start_diagnostic.py",
+    "docs/toc-paragraph-start-diagnostic.md"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",
@@ -476,7 +479,8 @@
     "post_native_bookmark_candidate": "scripts/post_native_bookmark_candidate.py",
     "pre_native_toc_anchor_separation": "scripts/pre_native_toc_anchor_separation.py",
     "post_native_body_ref_cache_candidate": "scripts/post_native_body_ref_cache_candidate.py",
-    "toc_end_control_alias_diagnostic": "scripts/toc_end_control_alias_diagnostic.py"
+    "toc_end_control_alias_diagnostic": "scripts/toc_end_control_alias_diagnostic.py",
+    "toc_paragraph_start_diagnostic": "scripts/toc_paragraph_start_diagnostic.py"
   },
   "validated_environment": {
     "python": "3.12",

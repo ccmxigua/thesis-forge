@@ -301,6 +301,15 @@ identity, the [read-only terminating-control alias diagnostic](docs/toc-end-cont
 can test one narrow non-visible outer-end style hypothesis. It cannot
 replace the unchanged strict style/physical-page/link release classifier.
 
+When a strictly bound native print comparison rejects a GoTo because its
+point lies before (not within) the exact visible heading, the opt-in
+[paragraph-start destination diagnostic](docs/toc-paragraph-start-diagnostic.md)
+can distinguish one conservative first-body-heading geometry from arbitrary
+page-top points. It requires the independently bound DOCX/PDF hashes, checks
+actual PDF annotations and the source break/spacing/blank band, and preserves
+the original strict HOLD. It cannot authenticate native origin or count as a
+successful editor click, native refresh, release, or submission test.
+
 Use the [read-only saved TOC comparison](docs/word-web-post-native-cache-candidates.md#f-saved-toc-comparison)
 for separately hashed revisions. Use `--section-stories` to trace each
 header and footer to its declaring section and distinguish renumbered parts

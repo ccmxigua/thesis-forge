@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 import re
+import math
 from unicodedata import normalize
 
 import fitz
@@ -320,6 +321,58 @@ def toc_boundary_scopes(doc,tocs,seq,sections,definitions,*,mapped=None):
     return contracts_by_begin
 
 
+def _exact_end_control_style_properties(ppr, styled_node, doc, section_index):
+    """The sole optional tab is inert on a proven empty outer TOC end.
+
+    Word Web can preserve the row's right-dot tab in the empty terminating
+    paragraph. Accept this exact format only at the section's right body
+    boundary. Unknown margins, mirrored/RTL geometry, columns and arbitrary
+    paragraph properties do not become a relaxation of the visible-row gate.
+    """
+    if list(ppr) == [styled_node]:
+        return True
+    if (ppr.attrib or len(ppr) != 2 or ppr[0] is not styled_node or
+            ppr[1].tag != W+"tabs" or ppr[1].attrib or
+            (ppr.text or "").strip() or set(styled_node.attrib) != {W+"val"} or
+            len(styled_node) or (styled_node.text or "").strip()):
+        return False
+    tabs = ppr[1]
+    if len(tabs) != 1 or tabs[0].tag != W+"tab" or (tabs.text or "").strip():
+        return False
+    tab = tabs[0]
+    if (len(tab) or (tab.text or "").strip() or
+            any((node.tail or "").strip() for node in (ppr, styled_node, tabs, tab)) or
+            set(tab.attrib) != {W+"val", W+"leader", W+"pos"} or
+            tab.get(W+"val") != "right" or tab.get(W+"leader") != "dot"):
+        return False
+    sect = doc.sections[section_index]._sectPr
+    if (any(sect.find(W+key) is not None for key in ("rtlGutter", "bidi")) or
+            any(doc.settings.element.find(W+key) is not None
+                for key in ("mirrorMargins", "gutterAtTop", "bookFoldPrinting",
+                            "bookFoldRevPrinting", "bookFoldPrintingSheets", "twoPagesOnOne"))):
+        return False
+    cols=sect.findall(W+"cols")
+    if (len(cols)>1 or (cols and (len(cols[0]) or (cols[0].text or "").strip() or
+            not set(cols[0].attrib) <= {W+"num", W+"space"} or
+            cols[0].get(W+"num","1")!="1" or
+            not re.fullmatch(r"[0-9]{1,10}",cols[0].get(W+"space","0"))))):
+        return False
+    sizes,margins=sect.findall(W+"pgSz"),sect.findall(W+"pgMar")
+    if (len(sizes)!=1 or len(margins)!=1 or len(margins[0]) or
+            (margins[0].text or "").strip() or margins[0].get(W+"gutter","0")!="0"):
+        return False
+    # Reject look-alike foreign attributes before deriving the exact twips.
+    if any(key != W+etree.QName(key).localname for node in (sizes[0],margins[0])
+           for key in node.attrib if etree.QName(key).localname in {"w","left","right","gutter"}):
+        return False
+    values=(sizes[0].get(W+"w",""),margins[0].get(W+"left",""),
+            margins[0].get(W+"right",""),tab.get(W+"pos",""))
+    if not all(re.fullmatch(r"[0-9]{1,10}",v) and int(v)<2**31 for v in values):
+        return False
+    width,left,right,pos=map(int,values)
+    return 0 < pos == width-left-right
+
+
 def source_rows(doc, *, package=None):
     body = doc._element.body
     roots, malformed = collect_field_ranges(doc)
@@ -369,7 +422,8 @@ def source_rows(doc, *, package=None):
         need(toc["parent"] is None and toc["separator"] is not None and
              not toc["unsafe"] and not toc["simple_fields"] and
              list(paragraph)==[ppr,run] and ppr.tag==W+"pPr" and
-             list(ppr)==[styled_node] and run.tag==W+"r" and list(run)==[end] and
+             _exact_end_control_style_properties(ppr,styled_node,doc,sections[toc["end"]]) and
+             run.tag==W+"r" and list(run)==[end] and
              dict(end.attrib)=={W+"fldCharType":"end"} and not len(end) and
              not (end.text or "").strip() and id(toc) not in end_control_tocs,
              "toc_styled_row_outside_field")
@@ -598,12 +652,49 @@ def body_word_bands(page,contract):
         yield band,rect
 
 
+def exact_scope_text_matches(page, title):
+    """Keep exact block matches and add intact, distinct shared-block lines.
+
+    Some native PDFs group a heading and its following body text in a
+    single extraction block. Only a COMPLETE horizontal line whose trimmed
+    NFC text is the exact source string can supplement the existing block
+    matcher. Never match a substring of a row, choose one duplicate, or
+    infer visibility from extraction; callers still check ink and geometry.
+    """
+    matches = _text_matches(page, title)
+    expected = normalize("NFC", title.strip())
+    flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+    for block in page.get_text("dict", flags=flags)["blocks"]:
+        lines = [(line, "".join(span["text"] for span in line["spans"]))
+                 for line in block.get("lines", [])]
+        lines = [(line, text) for line, text in lines if text.strip()]
+        # A one-line block is already considered in the original path.
+        if len(lines) < 2:
+            continue
+        for i, (line, text) in enumerate(lines):
+            if normalize("NFC", text.strip()) != expected:
+                continue
+            raw = line["bbox"]
+            need(tuple(line["dir"]) == (1, 0) and not line["wmode"] and
+                 len(raw) == 4 and all(math.isfinite(v) for v in raw),
+                 "toc_scope_anchor_line_unresolved")
+            rect = fitz.Rect(raw)
+            need(not rect.is_empty and not any(rect.intersects(fitz.Rect(other["bbox"]))
+                 for j, (other, _) in enumerate(lines) if j != i),
+                 "toc_scope_anchor_line_unresolved")
+            # A multi-line block with other nonblank text cannot be an
+            # exact complete block match of this exact line; keep every
+            # occurrence (including hidden/duplicate ones) for uniqueness.
+            matches.append({"rect": list(rect), "text": text})
+    return matches
+
+
 def unique_scope_anchor(document,anchor,contracts):
     expected=contracts[anchor["section_index"]]
     matches=[]
     for page_index,page in enumerate(document):
         compatible=[c for c in contracts if page_geometry_matches(page,c)]
-        for item in _text_matches(page,anchor["title"]):
+        for item in exact_scope_text_matches(page,anchor["title"]):
             rect=item["rect"]
             if any(rect[1]>=c["top_margin_pt"] and rect[3]<=page.rect.height-c["bottom_margin_pt"] for c in compatible):
                 matches.append((page_index,rect))
@@ -763,7 +854,7 @@ def audit_toc_folios(docx: Path, pdf: Path):
                     targets=[]
                     for index,page in enumerate(document):
                         compatible=[c for c in contracts if page_geometry_matches(page,c)]
-                        for match in _text_matches(page,row["title"]):
+                        for match in exact_scope_text_matches(page,row["title"]):
                             rect_match=match["rect"]
                             if any(rect_match[1]>=c["top_margin_pt"] and rect_match[3]<=page.rect.height-c["bottom_margin_pt"]
                                    for c in compatible):

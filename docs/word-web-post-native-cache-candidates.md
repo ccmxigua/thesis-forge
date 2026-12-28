@@ -978,11 +978,46 @@ cross-reference or markup-hyperlink audit.
 `formerly_bound_now_missing` compares counts for the same explicit anchor
 name, not the order of field instances. A native refresh may create new TOC
 bookmarks while leaving an ordinary field that refers to the old bookmark;
-this is a saved structural finding, not a measured failed click. Prefer a
-separately scoped, stable manual anchor for an independent reference when
-authoring an authorized new document. Never repair a missing target by
-guessing which newly generated bookmark denotes the old title, deleting
+this is a saved structural finding, not a measured failed click. Even a
+separately scoped, manually named anchor is not guaranteed to survive a
+native whole-table refresh; check all bound independent references after
+the actual operation, including a reference to a manually named anchor.
+Never repair a missing target by guessing which newly generated bookmark
+denotes the old title, deleting
 protection, changing field types or overwriting a manuscript. Recheck the
 actual native editor separately. All native, interactive, refresh, printed
 folio and release verification flags remain false; the ordinary diagnostic
 and existing strict gate are unchanged.
+
+
+### Exact empty terminating control and complete rendered lines
+
+A native whole-table refresh can retain an otherwise empty styled paragraph
+containing only the outer TOC end marker. The strict source binder accepts
+that original exact end-control shape. It also accepts the one observed
+additional inert property: exactly one right-aligned dot-leader tab with
+position equal to the section's declared raw page width minus left and
+right margins. This applies only to the unique outer end control, with no
+visible text, extra run, other paragraph property, ambiguous geometry,
+nonzero gutter, multiple columns or mirrored/folded page settings. A
+nonempty TOC-styled paragraph outside the field still holds.
+
+An exact heading can share an extracted native PDF text block with a
+following body line. The strict scope/target matcher retains its existing
+exact block matches and additionally accepts only a complete, distinct,
+horizontal shared-block line with the exact trimmed NFC source text.
+It never matches a substring, drops repeated lines or bypasses body
+position, source scope, page geometry, visible ink or destination checks.
+A duplicate in another shared block is still a duplicate. A link that goes
+to a point outside the exact heading rectangle still holds the native
+mechanical gate even if it reaches the right physical page.
+
+The `cache_only` candidate reverses only the explicitly bound result-text
+nodes in its independent in-memory audit, then requires canonical equality
+to the original. The raw XML writer still changes only those exact literal
+byte slices and verifies the full canonical edited document and every
+other package member. This preserves local namespace-prefix spelling and
+detects non-cache mutations even inside an edited row. The structural split
+mode keeps its original whole-row inverse check. A successful candidate
+remains non-native, requires a fresh paired native review and can be
+overwritten by a later whole-table refresh.

@@ -84,6 +84,42 @@ class CacheBytesTests(Fixture):
         self.assertEqual(r["cache_text_byte_edits"], 1)
         self.assertTrue(r["cache_text_bytes_only"])
 
+    def test_native_local_namespace_alias_preserved_by_exact_cache_only_inverse(self):
+        def local_alias(raw):
+            target = raw.index(b"<w:t>Afterword</w:t>")
+            start = raw.rfind(b"<w:p>", 0, target)
+            self.assertGreaterEqual(start, 0)
+            tag = (b'<w:p xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordml" '
+                   b'wp14:textId="12345678">')
+            return raw[:start] + tag + raw[start+len(b"<w:p>"):]
+        rewrite(self.src, local_alias)
+        before = members(self.src)
+        result = self.attempt()
+        self.assertEqual(result["status"], "candidate_requires_native_review", result)
+        self.assertEqual(members(self.dst), {**before, DOC:before[DOC].replace(b">12</w:t>", b">8</w:t>",1)})
+        self.assertTrue(result["cache_text_bytes_only"])
+        # Structural replacement retains the stronger prior whole-row inverse.
+        self.expect_hold(mode="split_hyperlinks")
+
+    def test_cache_only_inverse_rejects_unrelated_mutation_even_with_row_in_scope(self):
+        from unittest.mock import patch
+        import post_native_toc_candidate as implementation
+        original = implementation.inspect_nested_row
+        def unintended(frame, toc, anchor):
+            result = original(frame, toc, anchor)
+            # Simulate an erroneous writer changing non-cache text in the same
+            # TOC row. A complete-row reversal could hide this deviation.
+            row = result[0]
+            title = next(n for n in row.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
+                         if n.text == "Afterword")
+            title.text = "Unauthorized alternative"
+            return result
+        with patch.object(implementation, "inspect_nested_row", side_effect=unintended):
+            result=self.attempt()
+        self.assertEqual(result["status"],"hold")
+        self.assertIn("non_toc_document_changed", result["findings"])
+        self.assertFalse(self.dst.exists())
+
     def test_same_token_in_ordinary_body_and_comment_is_not_a_target(self):
         d = Document(self.src)
         d.add_paragraph("12")

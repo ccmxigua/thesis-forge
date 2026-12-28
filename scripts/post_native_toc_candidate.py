@@ -29,11 +29,11 @@ from lxml import etree as E
 from native_toc_folio_gate import (
     Unresolved, need, W, compact, folio, source_rows, scan_toc_stories,
     bind_pdf_scopes, target_footer_contract, printed_rows, page_geometry_matches, require_print_frames,
-    visible_ink_region, rect_scope_relation, scope_coverage, anchor_from,
+    visible_ink_region, rect_scope_relation, scope_coverage, anchor_from, exact_scope_text_matches,
 )
 from native_toc_refresh_audit import HYPERLINK, PAGEREF, ancestor
 from toc_refresh import BLOCKED, collect_field_ranges, flatten_fields
-from uno_toc_evidence import _inside, _text_matches
+from uno_toc_evidence import _inside
 from semantic_contract import strict_json_loads
 from mapped_text_source import has_binding
 from saved_docx_guard import check_visibility
@@ -135,7 +135,7 @@ def mechanical_map(doc,archive,pdf_raw,styles):
             matches=[]
             for index,page in enumerate(pdf):
                 compatible=[c for c in contracts if page_geometry_matches(page,c)]
-                for match in _text_matches(page,row["title"]):
+                for match in exact_scope_text_matches(page,row["title"]):
                     box=match["rect"]
                     if not any(box[1]>=c["top_margin_pt"] and box[3]<=page.rect.height-c["bottom_margin_pt"] for c in compatible):
                         continue
@@ -373,10 +373,32 @@ def prepare_candidate(source,pdf,receipt,destination,*,expected_source_sha256,ex
             # Reverse scoped row edits independently to ensure all non-TOC
             # body nodes, bookmarks, page sections, etc. are untouched.
             clone=copy.deepcopy(doc._element)
-            for path,old in row_paths:
-                hits=clone.getroottree().xpath(path,namespaces=XMLNS)
-                need(len(hits)==1,"toc_reverse_row_scope_unresolved")
-                hits[0].getparent().replace(hits[0],copy.deepcopy(old))
+            if mode=="cache_only":
+                # Reverse exactly the authorized result nodes. Replacing a
+                # complete row can rebind its local namespace-prefix alias
+                # (e.g. wp14:textId to w14:textId) and unnecessarily reject
+                # an otherwise byte-only change. More importantly, undoing
+                # only these values proves the rest of the row unchanged,
+                # rather than masking an unintended edit in that row.
+                text_nodes=list(doc._element.iter(W+"t"))
+                clone_nodes=list(clone.iter(W+"t"))
+                lookup={node:i for i,node in enumerate(text_nodes)}
+                need(len(text_nodes)==len(clone_nodes) and
+                     len({node for node,_ in changes})==len(changes),
+                     "toc_reverse_cache_scope_unresolved")
+                for node,old in changes:
+                    need(node in lookup,"toc_reverse_cache_scope_unresolved")
+                    target=clone_nodes[lookup[node]]
+                    need(target.tag==node.tag==W+"t" and
+                         target.text==node.text and not len(target) and
+                         target.attrib==node.attrib,
+                         "toc_reverse_cache_scope_unresolved")
+                    target.text=old
+            else:
+                for path,old in row_paths:
+                    hits=clone.getroottree().xpath(path,namespaces=XMLNS)
+                    need(len(hits)==1,"toc_reverse_row_scope_unresolved")
+                    hits[0].getparent().replace(hits[0],copy.deepcopy(old))
             need(canonical(clone)==canonical(original),"non_toc_document_changed")
             # Explicit second audit on the serialized new DOCX and old ZIP.
             with NamedTemporaryFile(dir=destination.parent,suffix=".docx",delete=False) as tmp:temporary=Path(tmp.name)

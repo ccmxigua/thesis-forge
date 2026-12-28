@@ -288,6 +288,19 @@ original package bytes outside inserted bookmark nodes, including inactive
 protection metadata. It is never automatic or a native release/refresh PASS;
 other write guards and all native validation remain unchanged.
 
+For an actually stale literal main-body REF result, the optional
+[post-native body REF cache candidate](docs/post-native-body-ref-cache.md)
+binds exact full bookmark ranges, immutable paired native exports/standard
+downloads and a failed actual field-update readback. Only independently
+bound visible cached text bytes can be corrected into a new private file.
+Never equate a correct saved or exported cache with live field evaluation.
+All native acceptance and school gates remain unchanged.
+
+For a WPS native whole-table refresh rejected solely on duplicate TOC style
+identity, the [read-only terminating-control alias diagnostic](docs/toc-end-control-alias-diagnostic.md)
+can test one narrow non-visible outer-end style hypothesis. It cannot
+replace the unchanged strict style/physical-page/link release classifier.
+
 Use the [read-only saved TOC comparison](docs/word-web-post-native-cache-candidates.md#f-saved-toc-comparison)
 for separately hashed revisions. Use `--section-stories` to trace each
 header and footer to its declaring section and distinguish renumbered parts

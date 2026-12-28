@@ -438,12 +438,138 @@ def compare(before, after, *, before_sha, after_sha, title_context=False, after_
     return result
 
 
+# Standalone fields allow a wider local-reference syntax than nested TOC
+# rows. The strict nested regexes / gate are intentionally not changed.
+_STANDALONE_PAGEREF = re.compile(r'PAGEREF\s+(?:"([^"]+)"|([^\s"\\]+))(\s+\\h)?', re.I)
+_STANDALONE_HYPERLINK = re.compile(r'HYPERLINK\s+\\l\s+(?:"([^"]+)"|([^\s"\\]+))(\s+\\h)?', re.I)
+
+
+def standalone_targets(path, expected):
+    """Read-only inventory of stand-alone local body reference targets.
+
+    Not a renderer or click test. Unsupported complex/scope/syntax is not
+    guessed, and URLs in unsupported instructions are never returned.
+    """
+    raw = Path(path).read_bytes()
+    need(digest(raw) == expected, "source_sha256_mismatch")
+    with ZipFile(BytesIO(raw)) as archive:
+        _, restrictions = inspect_structure(archive)
+        doc = Document(BytesIO(raw))
+        body = doc._element.body
+        mapping = section_map(doc)
+        roots, problems = collect_field_ranges(doc)
+        need(not problems, "malformed_body_fields")
+        nested_simple = {n for f in flatten_fields(roots) for n in f["simple_fields"]}
+        # inspect_structure has already rejected duplicate/unpaired bookmark
+        # IDs, including aliases. Collect exact names from other XML stories
+        # to distinguish a truly absent name from one outside this scope.
+        all_names = set()
+        for part in archive.namelist():
+            if part.startswith("word/") and part.endswith(".xml"):
+                all_names.update(n.get(W+"name") for n in parse(archive.read(part)).iter(W+"bookmarkStart"))
+        starts = {mark.get(W+"name"): mark for mark in body.iter(W+"bookmarkStart")}
+        ends = {mark.get(W+"id"): mark for mark in body.iter(W+"bookmarkEnd")}
+        order = {n:i for i,n in enumerate(body.iter())}
+
+        def observe(node, opcode, code, cache, scope_ok, field_kind):
+            item = {"field_kind":field_kind, "opcode":opcode,
+                    "source_field_xpath":node.getroottree().getpath(node),
+                    "cache":None, "cache_sha256":digest(cache.encode()), "cache_characters":len(cache),
+                    "anchor":None, "hyperlink_switch":None,
+                    "target_status":"field_scope_unsupported" if not scope_ok else "unsupported_instruction",
+                    "target_paragraph_xpath":None, "target_section":None,
+                    "target_text_sha256":None}
+            if not scope_ok:
+                return item
+            pattern = _STANDALONE_PAGEREF if opcode == "PAGEREF" else _STANDALONE_HYPERLINK
+            match = pattern.fullmatch(code)
+            if not match:
+                return item
+            anchor = match[1] or match[2]
+            # Narrow local bookmark spelling. Do not treat a URL, path,
+            # whitespace or arbitrary quoted text as a local target name.
+            if not re.fullmatch(r"[^\W\d]\w{0,79}", anchor):
+                return item
+            item.update(cache=cache, anchor=anchor, hyperlink_switch=match[3] is not None)
+            if anchor not in starts:
+                item["target_status"] = ("target_outside_main_body" if anchor in all_names else
+                    "case_alias_unresolved" if any(n and n.casefold() == anchor.casefold() for n in all_names)
+                    else "missing")
+                return item
+            start = starts[anchor]
+            end = ends.get(start.get(W+"id"))
+            p = ancestor(start, "p")
+            if (p is None or p.getparent() is not body or end is None or
+                    ancestor(end, "p") is not p or order[start] >= order[end] or p not in mapping):
+                item["target_status"] = "target_paragraph_scope_unsupported"
+                return item
+            item.update(target_status="bound", target_paragraph_xpath=p.getroottree().getpath(p),
+                        target_section=mapping[p]+1, target_text_sha256=digest(text_of(p).encode()))
+            return item
+
+        entries = []
+        for f in roots:
+            if f["opcode"] not in {"PAGEREF", "HYPERLINK"}:
+                continue
+            n = f["begin"]
+            if next(n.iterancestors(W+"fldSimple", W+"hyperlink"), None) is not None:
+                continue
+            code = instruction(f)
+            # Skip ordinary external HYPERLINK fields unless they purport to
+            # refer locally. Unsupported local combinations remain visible
+            # as a finding, never expose their instruction/URI.
+            if f["opcode"] == "HYPERLINK" and not re.search(r"\\l\b", code, re.I):
+                continue
+            scope_ok = not f["unsafe"] and not f["children"] and not f["simple_fields"]
+            entries.append(observe(n, f["opcode"], code, "".join(f["cached_text"]), scope_ok, "complex"))
+        for n in body.iter(W+"fldSimple"):
+            if n in nested_simple or next(n.iterancestors(W+"fldSimple", W+"hyperlink"), None) is not None:
+                continue
+            code = n.get(W+"instr", "").strip()
+            match = re.match(r"^(PAGEREF|HYPERLINK)\b", code, re.I)
+            if not match or (match[1].upper()=="HYPERLINK" and not re.search(r"\\l\b",code,re.I)):
+                continue
+            scope_ok = not any(True for _ in n.iterdescendants(W+"fldSimple", W+"fldChar", W+"hyperlink"))
+            entries.append(observe(n, match[1].upper(), code, text_of(n), scope_ok, "simple"))
+        # Keep document order for the report, but never pair across revisions
+        # by that order. Counts below require the same explicit anchor name.
+        position = {n.getroottree().getpath(n):i for n,i in order.items()
+                    if n.tag in {W+"fldChar", W+"fldSimple"}}
+        entries.sort(key=lambda row:position[row["source_field_xpath"]])
+        return {"sha256":expected, "bytes":len(raw), "references":entries,
+                "target_status_counts":dict(sorted(Counter(x["target_status"] for x in entries).items())),
+                "write_restriction_markers":restrictions}
+
+
+def compare_standalone_targets(before, after, *, before_sha, after_sha):
+    result = {"protocol":"saved_standalone_reference_diagnostic_v1",
+              "scope":"main_document_standalone_local_complex_or_simple_HYPERLINK_and_PAGEREF",
+              "status":"hold", "findings":[], "native_verified":False, "submission_ready":False,
+              "whole_refresh_verified":False, "interactive_click_verified":False,
+              "printed_folios_verified":False}
+    try:
+        left = standalone_targets(before, before_sha)
+        right = standalone_targets(after, after_sha)
+        old_bound = Counter(x["anchor"] for x in left["references"] if x["target_status"]=="bound")
+        new_missing = Counter(x["anchor"] for x in right["references"] if x["target_status"]=="missing")
+        result.update(before=left, after=right, status="diagnostic_only",
+            comparison={"formerly_bound_now_missing":[{"anchor":name,"before_bound_count":old_bound[name],
+                "after_missing_count":new_missing[name]} for name in sorted(old_bound.keys() & new_missing.keys())]})
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError) as exc:
+        token = str(exc)
+        result["findings"].append(token if re.fullmatch(r"[a-z][a-z0-9_]{0,90}", token)
+                                 else "standalone_reference_scope_unresolved")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--before-sha256", required=True)
     parser.add_argument("--after-sha256", required=True)
+    parser.add_argument("--standalone-targets-only", action="store_true",
+                        help="Inventory standalone local field targets, independently of TOC row shape")
     parser.add_argument("--target-boundaries", action="store_true",
                         help="Compare the AFTER target's source position with independently observed "
                              "pages and footers. With a PDF, provide its origin and a separate post-print copy.")
@@ -461,6 +587,14 @@ def main():
                         help="Inventory literal PDF lines and lower-band text at measured y coordinates. "
                              "Requires an origin and a separate identical post-PDF download.")
     args = parser.parse_args()
+    if args.standalone_targets_only:
+        if any(x for x in (args.target_boundaries, args.section_stories, args.title_context,
+                           args.after_pdf, args.after_pdf_sha256, args.pdf_origin, args.post_pdf_docx, args.pdf_body_y_pt)):
+            parser.error("--standalone-targets-only is a separate read-only scope")
+        result = compare_standalone_targets(args.before, args.after, before_sha=args.before_sha256,
+                                            after_sha=args.after_sha256)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 2 if result["status"] == "hold" else 0
     result = compare(args.before, args.after, before_sha=args.before_sha256, after_sha=args.after_sha256,
                      title_context=args.title_context, after_pdf=args.after_pdf,
                      after_pdf_sha=args.after_pdf_sha256, pdf_origin=args.pdf_origin,

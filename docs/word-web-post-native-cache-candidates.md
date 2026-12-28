@@ -950,3 +950,39 @@ those labels through saving and reopening. Rebuilding the directory again
 produced 1, 3 and 4. These observations describe the controlled files.
 Never derive a page offset, insert spacer paragraphs, change a restart
 or edit school styles on this evidence. Keep the failed refresh on hold.
+
+## Q. Standalone local bookmark target inventory after a native refresh
+
+Do not assume that a native whole-table update preserves every automatically
+named bookmark or the ordinary fields that reference it. The independent
+read-only report below does not require a supported nested TOC row shape.
+Use two exact saved downloads; no write or bookmark repair is performed.
+
+```sh
+python3 -B scripts/native_toc_cache_diagnostic.py earlier.docx saved.docx \
+  --before-sha256 "$EARLIER_SHA256" --after-sha256 "$SAVED_SHA256" \
+  --standalone-targets-only
+```
+
+`references` covers direct complex or simple local HYPERLINK and PAGEREF
+fields outside the TOC. It reports the actual saved cache, local anchor,
+explicit hyperlink switch, source field location, exact direct-body target
+paragraph digest and section when bound. It does not resolve an arbitrary
+external hyperlink; unsupported codes or scopes disclose the cache digest
+and length only. Names with a case-only alias or unsupported spelling,
+other-story anchors, nested target paragraphs and missing anchors remain
+separate statuses. Duplicate or unpaired bookmarks and malformed fields
+hold the inventory. This is a narrow field-target inventory, not a complete
+cross-reference or markup-hyperlink audit.
+
+`formerly_bound_now_missing` compares counts for the same explicit anchor
+name, not the order of field instances. A native refresh may create new TOC
+bookmarks while leaving an ordinary field that refers to the old bookmark;
+this is a saved structural finding, not a measured failed click. Prefer a
+separately scoped, stable manual anchor for an independent reference when
+authoring an authorized new document. Never repair a missing target by
+guessing which newly generated bookmark denotes the old title, deleting
+protection, changing field types or overwriting a manuscript. Recheck the
+actual native editor separately. All native, interactive, refresh, printed
+folio and release verification flags remain false; the ordinary diagnostic
+and existing strict gate are unchanged.

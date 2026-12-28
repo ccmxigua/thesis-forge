@@ -433,7 +433,12 @@
     "scripts/header_cache_xml.py",
     "tests/test_header_cache_xml.py",
     "scripts/preview_reference_order_candidate.py",
-    "tests/test_preview_reference_order_candidate.py"
+    "tests/test_preview_reference_order_candidate.py",
+    "scripts/post_native_bookmark_candidate.py",
+    "tests/bookmark_recovery_fixture.py",
+    "tests/test_bookmark_recovery_guard.py",
+    "tests/test_post_native_bookmark_candidate.py",
+    "docs/post-native-bookmark-recovery.md"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",
@@ -458,7 +463,8 @@
     "native_toc_cache_diagnostic": "scripts/native_toc_cache_diagnostic.py",
     "folio_link_control": "scripts/folio_link_control.py",
     "toc_local_link_candidate": "scripts/toc_local_link_candidate.py",
-    "section_story_diagnostic": "scripts/section_story_diagnostic.py"
+    "section_story_diagnostic": "scripts/section_story_diagnostic.py",
+    "post_native_bookmark_candidate": "scripts/post_native_bookmark_candidate.py"
   },
   "validated_environment": {
     "python": "3.12",

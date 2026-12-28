@@ -269,6 +269,15 @@ are separate bounded preparation workflows only. The TOC fallback requires
 a separately bound exact native PDF and full independently observed row/folio
 map validated against the actual PDF; no screenshot-only or inferred offset
 substitution. Neither fallback supplies a native or release PASS.
+For an owner-authorized isolated anonymous whole-table-refresh case with
+standalone local references that actually lost their exact targets, see the
+[bounded post-refresh bookmark recovery candidate](docs/post-native-bookmark-recovery.md).
+It requires exact before/after/reopened download binding, explicitly named
+whole-run unique target ranges, and preserves new native TOC anchors and
+original package bytes outside inserted bookmark nodes, including inactive
+protection metadata. It is never automatic or a native release/refresh PASS;
+other write guards and all native validation remain unchanged.
+
 Use the [read-only saved TOC comparison](docs/word-web-post-native-cache-candidates.md#f-saved-toc-comparison)
 for separately hashed revisions. Use `--section-stories` to trace each
 header and footer to its declaring section and distinguish renumbered parts

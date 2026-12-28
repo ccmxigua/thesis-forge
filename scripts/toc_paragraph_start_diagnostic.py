@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import colorsys
 from hashlib import sha256
 from io import BytesIO
@@ -16,6 +18,8 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
+import sys
 from unicodedata import bidirectional, normalize
 
 import fitz
@@ -36,14 +40,104 @@ MAX_ARTIFACT_BYTES = 128 * 1024 * 1024
 GOTO_FAILURE = "toc_pdf_goto_target_unresolved"
 
 
-def _bytes(path):
-    path = Path(path)
-    need(path.is_file() and path.resolve() == Path(os.path.abspath(path))
-         and 0 < path.stat().st_size <= MAX_ARTIFACT_BYTES,
-         "paragraph_start_artifact_unresolved")
-    raw = path.read_bytes()
-    need(0 < len(raw) <= MAX_ARTIFACT_BYTES, "paragraph_start_artifact_unresolved")
-    return raw
+ARTIFACT_UNRESOLVED = "paragraph_start_artifact_unresolved"
+IDENTITY_CHANGED = "paragraph_start_artifact_identity_changed"
+
+
+def _identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid)
+
+
+def _file_identity(info):
+    return _identity(info) + (info.st_nlink,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+def _authorized_path(path):
+    """Recognize only the two installed macOS root-owned system aliases.
+
+    Do not call resolve() on an arbitrary user path. No user-created symlink
+    is admitted, and a traversal component cannot be normalized away.
+    """
+    original=Path(path)
+    need(".." not in original.parts,ARTIFACT_UNRESOLVED)
+    if not original.is_absolute(): original=Path.cwd()/original
+    parts=original.parts
+    need(original.anchor=="/" and 1<len(parts)<=128 and parts[1] not in {"dev","proc","sys"},ARTIFACT_UNRESOLVED)
+    canonical=original; alias_signature=None
+    if sys.platform=="darwin" and parts[1] in {"var","tmp"}:
+        name=parts[1]; alias=Path("/")/name; info=alias.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            target=Path("/private")/name; dest=os.readlink(alias)
+            need(info.st_uid==0 and dest in {f"private/{name}",str(target)},ARTIFACT_UNRESOLVED)
+            parent_info=target.parent.lstat(); target_info=target.lstat()
+            need(stat.S_ISDIR(parent_info.st_mode) and parent_info.st_uid==0 and not parent_info.st_mode&0o022
+                 and stat.S_ISDIR(target_info.st_mode) and target_info.st_uid==0
+                 and (not target_info.st_mode&0o022 or name=="tmp" and bool(target_info.st_mode&stat.S_ISVTX)),ARTIFACT_UNRESOLVED)
+            alias_signature=(_identity(info),dest,_identity(parent_info),_identity(target_info))
+            canonical=target.joinpath(*parts[2:])
+    return original,canonical,alias_signature
+
+
+@dataclass(frozen=True)
+class _ArtifactSnapshot:
+    original: Path
+    path: Path
+    alias: tuple | None
+    directories: tuple
+    identity: tuple
+    raw: bytes
+    fd: int
+
+    def strict_path(self):
+        # /dev/fd opens a duplicate of the exact held file on Darwin and
+        # Linux. Verify its opened identity independently; never send the
+        # original mutable name to the unchanged strict audit.
+        name=Path("/dev/fd")/str(self.fd)
+        duplicate=os.open(name,os.O_RDONLY|os.O_NONBLOCK)
+        try:
+            need(_file_identity(os.fstat(duplicate))==self.identity,IDENTITY_CHANGED)
+        finally: os.close(duplicate)
+        os.lseek(self.fd,0,os.SEEK_SET)
+        return name
+
+
+@contextmanager
+def _snapshot(path):
+    original,canonical,alias=_authorized_path(path)
+    need(os.open in os.supports_dir_fd and all(hasattr(os,key) for key in ("O_NOFOLLOW","O_DIRECTORY","O_NONBLOCK")),ARTIFACT_UNRESOLVED)
+    dir_flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+    opened=[]; dirs=[]
+    try:
+        parent=os.open("/",dir_flags); opened.append(parent); dirs.append(_identity(os.fstat(parent)))
+        for part in canonical.parts[1:-1]:
+            parent=os.open(part,dir_flags,dir_fd=parent); opened.append(parent); dirs.append(_identity(os.fstat(parent)))
+        fd=os.open(canonical.parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent); opened.append(fd)
+        info=os.fstat(fd)
+        need(stat.S_ISREG(info.st_mode) and 0<info.st_size<=MAX_ARTIFACT_BYTES,ARTIFACT_UNRESOLVED)
+        bound=_file_identity(info); chunks=[]; total=0
+        while True:
+            chunk=os.read(fd,min(1024*1024,MAX_ARTIFACT_BYTES-total+1))
+            if not chunk: break
+            chunks.append(chunk); total+=len(chunk); need(total<=MAX_ARTIFACT_BYTES,ARTIFACT_UNRESOLVED)
+        raw=b"".join(chunks)
+        need(total==info.st_size and _file_identity(os.fstat(fd))==bound,IDENTITY_CHANGED)
+        # Revalidate the authorized system alias itself, in addition to the
+        # descriptor chain; an ordinary name can never become an alias.
+        need(_authorized_path(original)==(original,canonical,alias),IDENTITY_CHANGED)
+        yield _ArtifactSnapshot(original,canonical,alias,tuple(dirs),bound,raw,fd)
+    finally:
+        for handle in reversed(opened): os.close(handle)
+
+
+def _confirm_snapshot(snapshot):
+    """Detect same-byte file/directory substitution, redirect, or mutation."""
+    try:
+        need(_file_identity(os.fstat(snapshot.fd))==snapshot.identity,IDENTITY_CHANGED)
+        with _snapshot(snapshot.original) as current:
+            need((current.path,current.alias,current.directories,current.identity,current.raw)==
+                 (snapshot.path,snapshot.alias,snapshot.directories,snapshot.identity,snapshot.raw),IDENTITY_CHANGED)
+    except (OSError,Unresolved):
+        raise Unresolved(IDENTITY_CHANGED) from None
 
 
 def _leaf(node, keys, code):
@@ -388,13 +482,15 @@ def diagnose(docx, pdf, *, docx_sha256, pdf_sha256):
     result={"protocol":"toc_paragraph_start_diagnostic_v1","status":"hold","strict_status":None,
             "diagnostic_only":True,"native_verified":False,"submission_ready":False,
             "native_observer_authenticated":False,"rows":[],"findings":[]}
+    stack=ExitStack()
     try:
         need(isinstance(docx_sha256,str) and HASH.fullmatch(docx_sha256)
              and isinstance(pdf_sha256,str) and HASH.fullmatch(pdf_sha256),"paragraph_start_artifact_hash_mismatch")
-        raw_docx,raw_pdf=_bytes(docx),_bytes(pdf)
+        doc_snapshot=stack.enter_context(_snapshot(docx)); pdf_snapshot=stack.enter_context(_snapshot(pdf))
+        raw_docx,raw_pdf=doc_snapshot.raw,pdf_snapshot.raw
         result.update(docx_sha256=sha256(raw_docx).hexdigest(),pdf_sha256=sha256(raw_pdf).hexdigest())
         need(result["docx_sha256"]==docx_sha256 and result["pdf_sha256"]==pdf_sha256,"paragraph_start_artifact_hash_mismatch")
-        strict=audit_toc_folios(docx,pdf)
+        strict=audit_toc_folios(doc_snapshot.strict_path(),pdf_snapshot.strict_path())
         result["strict_status"]=strict["status"]
         result["strict_findings"]=strict["findings"]
         need(strict.get("docx_sha256")==docx_sha256 and strict.get("pdf_sha256")==pdf_sha256,
@@ -467,12 +563,13 @@ def diagnose(docx, pdf, *, docx_sha256, pdf_sha256):
                 ordered=[v for _,v in sorted(page_sections.items())]
                 need(ordered==sorted(ordered),"paragraph_start_section_order_unresolved")
             result["status"]="paragraph_start_consistent_diagnostic_only"
-        need(_bytes(docx)==raw_docx and _bytes(pdf)==raw_pdf,"paragraph_start_artifact_hash_mismatch")
+        _confirm_snapshot(doc_snapshot); _confirm_snapshot(pdf_snapshot)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError, ArithmeticError, IndexError,
             PyPdfError, etree.XMLSyntaxError) as exc:
         result["status"]="hold"
         result["rows"]=[]
         result["findings"].append({"code":str(exc) if isinstance(exc,Unresolved) else "paragraph_start_artifact_unresolved"})
+    finally: stack.close()
     return result
 
 

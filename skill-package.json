@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.26-candidate-r41-paragraph-start-diagnostic",
+  "version": "1.0.4-rc.27-candidate-r42-macos-system-alias-custody",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",

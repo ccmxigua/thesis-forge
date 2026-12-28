@@ -22,9 +22,26 @@ python scripts/toc_paragraph_start_diagnostic.py \
   --docx-sha256 EXPECTED_DOCX_SHA256 --pdf-sha256 EXPECTED_PDF_SHA256
 ```
 
-No artifact is modified. The script compares hashes of the exact inputs before
-and after interpretation, reruns the unchanged strict audit bound to those same
-bytes, and retains its finding codes. An already verified strict text-box
+No artifact is modified. Use ordinary absolute or relative regular-file paths
+without traversal (`..`) components. On an actual macOS host, the exact
+root-owned system aliases `/var` → `/private/var` and `/tmp` → `/private/tmp`
+are explicitly recognized and checked, including the canonical destination
+directory's ownership and mode. This permits standard macOS temporary paths
+without accepting arbitrary user-created symlinks or other system aliases.
+Unsupported POSIX descriptor/path capabilities, symlink components (including
+the file itself), pseudo-device paths and traversal components HOLD.
+
+The diagnostic opens each path component without following symlinks, retains
+its original regular-file descriptor, verifies its size/identity and exact
+SHA, and gives the unchanged strict audit only the pinned descriptors. Before
+returning it reopens the original authorized names and requires matching
+canonical path, alias, directory/file identities and raw bytes. An observed
+before/after identity mismatch or redirect remains HOLD even if the replacement
+has the same content. A transient name change that is fully restored between
+observations cannot be guaranteed detectable; the retained descriptor ensures
+that such name switching does not change the artifact read by the strict audit.
+No arbitrary input symlink is followed to obtain a target. The strict audit
+retains its original finding codes. An already verified strict text-box
 comparison is labeled `strict_text_box_only`, not a paragraph-start finding.
 
 The narrow extra observation requires all of the following:

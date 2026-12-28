@@ -5,7 +5,10 @@ No fixture is a native print, click, or refresh receipt.
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -249,3 +252,109 @@ class TocParagraphStartTests(unittest.TestCase):
         _,out=self.run_case(hash_mismatch=True)
         self.assertEqual(out['status'],'hold',out)
         self.assertEqual(out['findings'][0]['code'],'paragraph_start_artifact_hash_mismatch')
+
+
+class ArtifactPathBoundaryTests(unittest.TestCase):
+    def _case(self, td):
+        root=Path(td); doc,pdf=root/'fixture.docx',root/'fixture.pdf'
+        source(doc); print_pdf(pdf); return doc,pdf,sha(doc),sha(pdf)
+
+    def _diagnose(self, doc, pdf, dh, ph):
+        from toc_paragraph_start_diagnostic import diagnose
+        out=diagnose(doc,pdf,docx_sha256=dh,pdf_sha256=ph)
+        self.assertFalse(out['native_verified']); self.assertFalse(out['submission_ready'])
+        self.assertFalse(out['native_observer_authenticated'])
+        return out
+
+    def test_canonical_regular_paths_and_relative_names(self):
+        with tempfile.TemporaryDirectory() as td:
+            doc,pdf,dh,ph=self._case(td)
+            direct=self._diagnose(doc.resolve(),pdf.resolve(),dh,ph)
+            self.assertEqual(direct['status'],'paragraph_start_consistent_diagnostic_only',direct)
+            prior=Path.cwd()
+            try:
+                os.chdir(doc.resolve().parent)
+                relative=self._diagnose(Path(doc.name),Path(pdf.name),dh,ph)
+                self.assertEqual(relative['status'],direct['status'],relative)
+            finally: os.chdir(prior)
+
+    @unittest.skipUnless(sys.platform=='darwin','actual macOS root aliases required')
+    def test_real_macos_default_var_and_tmp_aliases(self):
+        for prefix in (None,'/tmp'):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory(dir=prefix) as td:
+                doc,pdf,dh,ph=self._case(td)
+                # In the actual Mac environment default TemporaryDirectory is
+                # /var/folders/...; explicit /tmp is a second supported root alias.
+                canonical=self._diagnose(doc.resolve(),pdf.resolve(),dh,ph)
+                original=self._diagnose(doc,pdf,dh,ph)
+                self.assertEqual(canonical['status'],'paragraph_start_consistent_diagnostic_only',canonical)
+                self.assertEqual(original['status'],canonical['status'],original)
+                self.assertEqual(original['strict_status'],'hold')
+                self.assertEqual(original['docx_sha256'],dh); self.assertEqual(original['pdf_sha256'],ph)
+                self.assertEqual((sha(doc),sha(pdf)),(dh,ph))
+
+    def test_reject_arbitrary_symlink_components_and_dotdot(self):
+        with tempfile.TemporaryDirectory() as td:
+            doc,pdf,dh,ph=self._case(td); root=doc.resolve().parent
+            leaf=root/'leaf.docx'; leaf.symlink_to(doc.resolve())
+            child=root/'child'; child.mkdir(); alias=root/'alias'; alias.symlink_to(child,target_is_directory=True)
+            for path in (leaf,alias/'..'/doc.name,child/'..'/doc.name):
+                with self.subTest(path=path.name):
+                    out=self._diagnose(path,pdf.resolve(),dh,ph)
+                    self.assertEqual(out['status'],'hold',out)
+                    self.assertEqual(out['findings'][0]['code'],'paragraph_start_artifact_unresolved')
+
+    def test_same_bytes_file_replacement_during_real_strict_audit_is_hold(self):
+        import toc_paragraph_start_diagnostic as diagnostic
+        with tempfile.TemporaryDirectory() as td:
+            doc,pdf,dh,ph=self._case(td); doc=doc.resolve(); pdf=pdf.resolve()
+            original=doc.read_bytes(); old_inode=doc.stat().st_ino; real=diagnostic.audit_toc_folios
+            def replace_and_audit(d,p):
+                # Real exact bytes, different inode; the strict function itself
+                # must receive the pinned original, then custody must fail.
+                replacement=doc.with_name('replacement.docx'); replacement.write_bytes(original); os.replace(replacement,doc)
+                self.assertNotEqual(doc.stat().st_ino,old_inode)
+                report=real(d,p)
+                self.assertEqual(report['docx_sha256'],dh); self.assertEqual(report['pdf_sha256'],ph)
+                return report
+            with patch.object(diagnostic,'audit_toc_folios',side_effect=replace_and_audit):
+                out=self._diagnose(doc,pdf,dh,ph)
+            self.assertEqual(out['status'],'hold',out)
+            self.assertEqual(out['findings'][0]['code'],'paragraph_start_artifact_identity_changed')
+
+    def test_same_bytes_directory_replacement_during_real_strict_audit_is_hold(self):
+        import toc_paragraph_start_diagnostic as diagnostic
+        with tempfile.TemporaryDirectory() as td:
+            outer=Path(td).resolve(); folder=outer/'source'; folder.mkdir(); doc,pdf,dh,ph=self._case(folder)
+            real=diagnostic.audit_toc_folios
+            def replace_and_audit(d,p):
+                old=outer/'old'; folder.rename(old); folder.mkdir()
+                shutil.copyfile(old/doc.name,doc); shutil.copyfile(old/pdf.name,pdf)
+                report=real(d,p)
+                self.assertEqual(report['docx_sha256'],dh); self.assertEqual(report['pdf_sha256'],ph)
+                return report
+            with patch.object(diagnostic,'audit_toc_folios',side_effect=replace_and_audit):
+                out=self._diagnose(doc,pdf,dh,ph)
+            self.assertEqual(out['status'],'hold',out)
+            self.assertEqual(out['findings'][0]['code'],'paragraph_start_artifact_identity_changed')
+
+    def test_arbitrary_redirect_cannot_change_the_bytes_read_by_strict_audit(self):
+        import toc_paragraph_start_diagnostic as diagnostic
+        with tempfile.TemporaryDirectory() as td:
+            doc,pdf,dh,ph=self._case(td); doc=doc.resolve(); pdf=pdf.resolve(); original=doc.read_bytes()
+            real=diagnostic.audit_toc_folios
+            def redirect_and_audit(d,p):
+                old=doc.with_name('original.docx'); doc.rename(old)
+                other=doc.with_name('unrelated.docx'); other.write_bytes(b'not the authorized source')
+                doc.symlink_to(other)
+                # This is a real strict read. It must still consume the
+                # original hash from a pinned descriptor, not the redirect.
+                report=real(d,p)
+                self.assertEqual(report['docx_sha256'],dh)
+                self.assertEqual(report['pdf_sha256'],ph)
+                self.assertEqual(old.read_bytes(),original)
+                return report
+            with patch.object(diagnostic,'audit_toc_folios',side_effect=redirect_and_audit):
+                out=self._diagnose(doc,pdf,dh,ph)
+            self.assertEqual(out['status'],'hold',out)
+            self.assertEqual(out['findings'][0]['code'],'paragraph_start_artifact_identity_changed')

@@ -29,6 +29,16 @@ held and retain the scoped findings.
 
 ## Freeze and render
 
+Choose the Word route before opening the document. Step 1 below describes
+the original macOS route. For Windows Word follow the
+[frozen VM export procedure](layout-review.md#windows-word) in its place.
+First finalize and save the source in the authorized editor, close it and
+issue the Word capture request. The VM exporter opens a verified copy
+read-only, records the guest build and returns the PDF and a signed report.
+The witness must independently establish the opening, export and visual
+checks. A hidden COM run alone cannot supply those observations. Steps 2
+onward, independent observation signatures and all release checks still apply.
+
 1. Have the Word witness observe the existing Word export stage finalize and
    save the DOCX, then export the Word PDF. Retain a screenshot of the native
    export, the PDF and the signed Word report. Pin the saved DOCX with
@@ -76,7 +86,7 @@ Create one local observation JSON per editor with these fields.
 
 | Field | Required observation |
 |---|---|
-| `observer`, `editor_version`, `platform` | Actual observer label, app version, and an object with `system` (`Darwin` or `Windows`) and numeric `version`. The trusted Word exporter currently runs on macOS. |
+| `observer`, `editor_version`, `platform` | Actual observer label, app version, and an object with `system` (`Darwin` or `Windows`) and numeric `version`. For Windows Word include the observed Parallels UUID in `platform.vm_id` in lowercase with hyphens and no braces. |
 | `source`, `observed_at` | `trusted_observer_native_open_export_and_review` and when the witness completed the native and visual checks, recorded with a timezone. |
 | `docx_sha256_before_open`, `docx_sha256_after_export` | Hashes the witness measured from the pinned final DOCX before native inspection and after the native checks. |
 | `status`, `accepted_differences` | `passed` only after direct observation and checks. List any observed, permissible differences with their source requirements and rationale. Use an empty list if there are none. |

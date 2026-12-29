@@ -1,6 +1,6 @@
 ---
 name: thesis-latex2docx
-description: Convert thesis LaTeX or DOCX files using a school's .doc/.docx formatting requirements, with evidence-bound semantic review performed by the current host Agent model and deterministic local DOCX validation. Use when a user asks to format, audit, or produce a thesis DOCX from an unseen university template.
+description: Format or audit a thesis from LaTeX or DOCX against a school's .doc/.docx requirements. Use for template checks, Word/WPS page review, print layout, references and delivery evidence, including 天津财经大学博士论文. The host agent interprets the sources and local tools validate the DOCX.
 ---
 
 # Thesis LaTeX/DOCX Formatting
@@ -29,6 +29,22 @@ from a successful dependency probe. Never call a directory copy “installed.”
 For reference-only blank leaves, use the [bounded diagnostic and optional causal correction](docs/guarded-reference-leaf.md). A diagnostic never authorizes editing; keep native Word/WPS acceptance and prior run records separate.
 
 ## Ordinary conversation: start here
+
+Before changing a thesis layout, read the [template and page review guide](docs/layout-review.md).
+Check the school, degree, discipline, cohort, language and applicable source versions
+before trying to save space. Report conflicts separately from examples and author
+preferences. Keep review-only requests read-only. Flag suspected content errors
+for the author. Do not merge separate manuscripts or change formula meaning.
+
+Use `layout_preflight.py` before and after edits. The generic route carries no school
+defaults. Enable `tjufe-management-doctoral` only for verified matching materials.
+For the author's three-renderer workflow select `personal-three` separately.
+Use only virtualized Windows Word, Mac WPS and WPS cloud native exports there.
+Run `layout_evidence.py` on changed and adjacent pages for trials, then on every
+physical page per renderer at full resolution for formal delivery. Keep close-ups
+and before/after evidence. Use `layout_probes.py` to check line breaks, blank
+space and citation targets. Report template, visual, native release and authorized
+cloud readback results separately. Missing evidence stays visible.
 
 For LaTeX conversion, inherited editable DOCX, or recovery across Word/WPS,
 read the [LaTeX-to-Word native workflow](references/latex-to-word-native-workflow.md)

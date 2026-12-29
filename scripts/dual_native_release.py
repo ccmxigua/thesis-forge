@@ -21,7 +21,7 @@ from zipfile import BadZipFile, ZipFile
 
 from artifact_io import atomic_write_text, paths_alias
 from render_attestation import default_key_path, load_key as load_word_export_key
-from render_attestation import verify as verify_word_export
+from render_attestation import is_vm_report, verify as verify_word_export
 from semantic_contract import sha256_file, strict_json_dumps, strict_json_loads, strict_json_read
 
 if TYPE_CHECKING:
@@ -434,7 +434,7 @@ def _font_checks(
         if area and number not in layout[area]["pages"]:
             raise ValueError("font check is outside the reviewed pages for its source role")
         expected_name = target.get(slot)
-        if rid not in formula_targets and any(target.get(name) for name in ("cjk", "latin")) and not expected_name:
+        if check["requirement_id"] not in formula_targets and any(target.get(name) for name in ("cjk", "latin")) and not expected_name:
             raise ValueError("font check uses a slot without a source font target")
         if expected_name:
             prop = f"font.{slot}"
@@ -628,8 +628,6 @@ def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInpu
     system = observation["platform"]["system"]
     if system not in {"Darwin", "Windows"} or not _version(observation["platform"]["version"]):
         raise ValueError("native platform or platform version is unknown")
-    if editor == "word" and system != "Darwin":
-        raise ValueError("the current trusted Word exporter requires macOS")
     differences = observation["accepted_differences"]
     if not isinstance(differences, list) or not all(_text(item) for item in differences):
         raise ValueError("accepted differences need an explicit explanation")
@@ -662,9 +660,26 @@ def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInpu
             or renderer["version"] != observation["editor_version"]):
         raise ValueError("observed editor and version differ from the render report")
     if editor == "word":
-        word_key = load_word_export_key()
+        vm = is_vm_report(render_evidence)
+        if vm != (system == "Windows"):
+            raise ValueError("Word exporter and observed operating system disagree")
+        word_key = load_word_export_key(windows_vm=vm)
         if word_key is None or not verify_word_export(render_evidence, word_key):
             raise ValueError("independent Microsoft Word export signature is invalid or missing")
+        if vm:
+            export = render_evidence["vm_export"]
+            captured = datetime.fromisoformat(render_evidence["created_at"])
+            requested = datetime.fromisoformat(_object(_bound_file(files["capture_request"]))["created_at"])
+            if (export["capture_id"] != capture_id
+                    or captured.tzinfo is None or not requested <= captured <= observed_at
+                    or render_evidence["source_docx"] != current
+                    or any(render_evidence["rendered_pdf"][k] != v for k, v in files["pdf"].items())
+                    or export["vm_id"] != observation["platform"].get("vm_id")
+                    or export["request_sha256"] != files["capture_request"]["sha256"]
+                    or export["system_version"] != observation["platform"]["version"]
+                    or export["docx_after"] != current["sha256"]
+                    or export["pdf_sha256"] != files["pdf"]["sha256"]):
+                raise ValueError("Windows Word export differs from the independently observed capture")
     elif render_evidence.get("operating_system") != system:
         raise ValueError("observed WPS platform differs from the capture descriptor")
     with fitz.open(pdf) as rendered:

@@ -1,0 +1,85 @@
+{
+  "schema": "layout-profile/v1",
+  "id": "tjufe-management-doctoral",
+  "school": "天津财经大学",
+  "degree": "博士",
+  "language": "zh",
+  "disciplines": ["工商管理", "管理科学与工程"],
+  "packet": "20260303",
+  "applicability": "规范第125、127段。资料包日期不代表适用届别，须另核该届生效依据。",
+  "sources": {
+    "template": {
+      "title": "天津财经大学博士毕业（学位）论文模板-管理学科",
+      "sha256": "782ffb677883d486a277969dcc4bb31e047943444ac5be863728d2e361eba752"
+    },
+    "standard": {
+      "title": "天津财经大学管理学研究生毕业（学位）论文编写规范",
+      "sha256": "5817f5506aea7e7951553d8012eb60fb22e0301f90080d7af5d02046792deac5"
+    }
+  },
+  "locators": "按 word/document.xml 中 w:p 的文档顺序从 1 计数，含表格单元格。示例单列，不据此认定违反校规。",
+  "rules": {
+    "inner_alignment": [57, "内封标签分散对齐，填写内容居中。中文宋体，西文 Times New Roman，四号加粗、单倍行距。"],
+    "header": [74, "正文至文末各章页眉居中，显示本章标题。黑体与 Times New Roman 五号，分隔线上粗下细。"],
+    "footer": [75, "前置页连续用大写罗马数字，正文从 1 连续排至文末。页码底部居中，Times New Roman 六号。"],
+    "body": [77, "正文宋体与 Times New Roman 小四，两端对齐，首行缩进 2 字符，段前段后为零，固定 20 磅。复核非章节末页大块留白。"],
+    "h1": [78, "章首另起一页。黑体与 Times New Roman 小三号居中，无缩进，段前后为零，固定 20 磅。序号与题名间空两个半角空格，下接二级标题时空两行。"],
+    "h2": [79, "黑体与 Times New Roman 四号左对齐，无缩进，段前后为零，固定 20 磅。序号与题名间空两个半角空格，直接接三级标题时空一行。"],
+    "h3": [80, "黑体与 Times New Roman 小四号左对齐，无缩进，段前后为零，固定 20 磅。序号与题名间空两个半角空格。"],
+    "table_title": [83, "表题居中，黑体与 Times New Roman 五号，固定 20 磅，无缩进和段间距。表号与题名之间用四个半角空格，核查正文指引。"],
+    "table": [85, "表内宋体与 Times New Roman 五号，固定 20 磅。三线表使用 0.75 磅黑色单线。核对数值栏和项目栏居中。"],
+    "continued_table": [87, "跨页表重复表头，在续页表格上方居中注明续表。"],
+    "table_space": [88, "表格与上下正文各空一行。"],
+    "figure_order": [90, "核对先见文字后见图。"],
+    "figure_title": [91, "图题居中，黑体与 Times New Roman 五号，固定 20 磅，无缩进和段间距。图号与题名间用四个半角空格。"],
+    "figure_units": [92, "核对计量单位。"],
+    "figure_parts": [93, "分图的字母序号在各图下，主图题位于全组下方居中。续页重排图题并注明（续）。"],
+    "figure_space": [95, "插图与上下正文各空一行。"],
+    "equation": [97, "另行居中，宋体小四。式号按章编号，带圆括号、行末右对齐，无引导点。段前后 6 磅和 1.5 倍行距是可选设置。"],
+    "bibliography": [100, "书目另起一页，标题用黑体小三号居中，一级大纲，无缩进，段前后各两行，固定 20 磅。条目楷体与 Times New Roman 小四，无缩进，两端对齐，固定 20 磅，段前后为零。"],
+    "reference_standard": [102, "顺序编码，按本版规范核对 GB/T 7714-2015 和校方示例。"],
+    "reference_end": [103, "方括号内用阿拉伯数字，序号顶格，条目以实心点结束。"],
+    "appendix": [114, "附录另起一页，标题居中，标题后留两行，正文同本文章节。附录的图、表和公式使用字母加序号。"],
+    "postscript": [118, "后记另起一页，标题居中，两字之间空一个半角空格，下空两行。正文采用楷体与 Times New Roman 小四。"],
+    "paper": [122, "纸型 184 × 260 毫米。上、左、右各 20 毫米，下 15 毫米，页眉 15 毫米，页脚 17.5 毫米。目录用 1.5 倍行距。"]
+  },
+  "examples": {
+    "inner_pairs": [
+      [
+        67,
+        82
+      ],
+      "模板第二张表有四行，每行两组标签与填写栏。第 2、4 格各有下边线。"
+    ]
+  },
+  "page_mm": {
+    "page_width": 184,
+    "page_height": 260,
+    "top_margin": 20,
+    "bottom_margin": 15,
+    "left_margin": 20,
+    "right_margin": 20,
+    "header_distance": 15,
+    "footer_distance": 17.5
+  },
+  "line_pt": 20,
+  "blank_lines": {
+    "h1/h2": 2,
+    "h2/h3": 1,
+    "appendix/*": 2,
+    "postscript/*": 2
+  },
+  "paragraphs": {
+    "h1": ["center", "黑体", 15],
+    "h2": ["left", "黑体", 14],
+    "h3": ["left", "黑体", 12],
+    "appendix": ["center", "黑体", 15],
+    "postscript": ["center", "黑体", 15],
+    "body": ["both", "宋体", 12],
+    "postscript_body": ["both", "楷体", 12],
+    "references_title": ["center", "黑体", 15],
+    "bibliography": ["both", "楷体", 12],
+    "figure_title": ["center", "黑体", 10.5],
+    "table_title": ["center", "黑体", 10.5]
+  }
+}

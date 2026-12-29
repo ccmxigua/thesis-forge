@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.28-candidate-r43-wps-review",
+  "version": "1.0.4-rc.29-candidate-r44-wps-review",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -451,7 +451,17 @@
     "docs/pre-native-toc-anchor-separation.md",
     "scripts/toc_paragraph_start_diagnostic.py",
     "tests/test_toc_paragraph_start_diagnostic.py",
-    "docs/toc-paragraph-start-diagnostic.md"
+    "docs/toc-paragraph-start-diagnostic.md",
+    "docs/layout-review.md",
+    "resources/layout-profiles/tjufe-management-doctoral.json",
+    "scripts/layout_preflight.py",
+    "scripts/layout_evidence.py",
+    "scripts/layout_probes.py",
+    "scripts/windows_word_export.py",
+    "tests/test_layout_preflight.py",
+    "tests/test_layout_evidence.py",
+    "tests/test_layout_probes.py",
+    "tests/test_windows_word_export.py"
   ],
   "entrypoints": {
     "prepare": "scripts/thesis_format.py",
@@ -481,7 +491,11 @@
     "pre_native_toc_anchor_separation": "scripts/pre_native_toc_anchor_separation.py",
     "post_native_body_ref_cache_candidate": "scripts/post_native_body_ref_cache_candidate.py",
     "toc_end_control_alias_diagnostic": "scripts/toc_end_control_alias_diagnostic.py",
-    "toc_paragraph_start_diagnostic": "scripts/toc_paragraph_start_diagnostic.py"
+    "toc_paragraph_start_diagnostic": "scripts/toc_paragraph_start_diagnostic.py",
+    "layout_preflight": "scripts/layout_preflight.py",
+    "layout_probes": "scripts/layout_probes.py",
+    "layout_evidence": "scripts/layout_evidence.py",
+    "windows_word_export": "scripts/windows_word_export.py"
   },
   "validated_environment": {
     "python": "3.12",

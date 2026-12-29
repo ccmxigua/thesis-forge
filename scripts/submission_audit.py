@@ -27,7 +27,7 @@ from obligation_submission_gate import audit_obligation_submission_gate
 from page_field_ops import inspect_docx
 from settings_property_order import even_pages_active, first_page_active
 from paper_size_audit import observed_pdf_dimensions, parse_paper_size
-from render_attestation import load_key, verify as verify_attestation
+from render_attestation import is_vm_report, load_key, valid_vm_export, verify as verify_attestation
 from section_model import SectionPlanError, compile_section_plan
 from continued_table_acceptance import continuation_geometry_diagnostic
 from artifact_io import atomic_write_text, paths_alias
@@ -676,13 +676,16 @@ def _render_summary(render_report: dict[str, Any] | None, docx_path: Path,
         failures.append({"code": "renderer_not_microsoft_word", "actual": renderer})
     word_export = render_report.get("word_export")
     required_word_summary = {"story_count", "field_count", "updated_count", "failed_count", "toc_count"}
-    if (not isinstance(word_export, dict) or set(word_export) != required_word_summary
+    if is_vm_report(render_report):
+        if not valid_vm_export(render_report):
+            failures.append({"code": "word_vm_export_summary_invalid"})
+    elif (not isinstance(word_export, dict) or set(word_export) != required_word_summary
             or not all(isinstance(word_export[key], int) and word_export[key] >= 0 for key in required_word_summary)
             or word_export["failed_count"] != 0
             or word_export["updated_count"] != word_export["field_count"]):
         failures.append({"code": "word_export_summary_invalid", "actual": word_export})
     try:
-        key = load_key(create=False)
+        key = load_key(create=False, windows_vm=is_vm_report(render_report))
     except (OSError, ValueError) as exc:
         key = None
         failures.append({"code": "word_export_attestation_key_invalid", "detail": str(exc)})

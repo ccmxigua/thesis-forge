@@ -389,6 +389,9 @@ def wait_for_document(expected: str, timeout: int) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["windows-vm"]:
+        from windows_word_export import main as export_frozen_vm
+        return export_frozen_vm(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_docx", type=Path)
     parser.add_argument("final_docx", type=Path,
@@ -415,7 +418,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if platform.system() != "Darwin":
-        parser.error("Microsoft Word automation is currently supported on macOS only")
+        parser.error("Use the windows-vm subcommand on the Parallels host for Windows Word")
     source = args.input_docx.expanduser().resolve()
     final_docx = args.final_docx.expanduser().resolve()
     pdf = args.pdf.expanduser().resolve()

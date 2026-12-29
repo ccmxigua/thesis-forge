@@ -104,7 +104,9 @@ def _browser_review(work: Path, renderer: str, applicability_pages=None) -> Path
     return work / "visual-review-human-manifest.json"
 
 
-class DualNativeReleaseTests(unittest.TestCase):
+class _DualEvidence:
+    windows = False
+
     @classmethod
     def setUpClass(cls) -> None:
         workspace = tempfile.TemporaryDirectory()
@@ -181,6 +183,7 @@ class DualNativeReleaseTests(unittest.TestCase):
         }])
         cls.artifacts = {}
         for editor, creator, version in (("word", "Microsoft Word", "16.105.2"), ("wps", "WPS 文字", "12.1.29182")):
+            vm = cls.windows and editor == "word"
             folder = root / editor
             folder.mkdir()
             private_key = folder / "private-fixture-key"
@@ -218,7 +221,7 @@ class DualNativeReleaseTests(unittest.TestCase):
                 page.insert_text((164, 290), "3")
                 rendered[1].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(x0-1, 70, 260, 100),
                                          "page": 2, "to": fitz.Point(x0, 219)})
-                rendered.set_metadata({"creator": creator, "producer": "macOS Quartz PDFContext"})
+                rendered.set_metadata({"creator": creator, "producer": creator if vm else "macOS Quartz PDFContext"})
                 rendered.save(pdf)
             render_report = folder / "render.json"
             if editor == "word":
@@ -234,6 +237,26 @@ class DualNativeReleaseTests(unittest.TestCase):
                     "algorithm": "HMAC-SHA256", "scope": "local_word_export_v1",
                     "signature": render_attestation.sign(report, render_attestation.load_key(create=True)),
                 }
+                if vm:
+                    report["operating_system"] = "Windows"
+                    report["created_at"] = datetime.now(timezone.utc).isoformat()
+                    report["rendered_verified"] = True
+                    report["checks"] = {"pdf_readable": True, "pdf_has_extractable_text": True,
+                                        "no_known_word_field_errors": True}
+                    report["rendered_pdf"]["bytes"] = pdf.stat().st_size
+                    report["vm_export"] = {
+                        "bridge": "parallels_word_com_v1", "word_version": version, "system_version": "10.0.1",
+                        "vm_id": "00000000-0000-4000-a000-000000000001",
+                        "capture_id": json.loads(capture_request.read_bytes())["capture_id"],
+                        "request_sha256": visual.sha256_file(capture_request), "pages": 3,
+                        "docx_before": visual.sha256_file(cls.docx), "docx_after": visual.sha256_file(cls.docx),
+                        "pdf_sha256": visual.sha256_file(pdf),
+                    }
+                    report["word_export"] = {"mode": "frozen_read_only", "field_refresh": "not_requested",
+                                             "macros": "disabled", "closed_without_save": True}
+                    report["attestation"]["scope"] = render_attestation.WINDOWS_SCOPE
+                    report["attestation"]["signature"] = render_attestation.sign(
+                        report, render_attestation.load_key(create=True, windows_vm=True))
                 _write(render_report, report)
             else:
                 native.main(["describe-wps-export", str(cls.docx), str(pdf), "--out", str(render_report),
@@ -256,7 +279,9 @@ class DualNativeReleaseTests(unittest.TestCase):
             observation = _write(folder / "observed.json", {
                 "status": "passed", "observer": "Synthetic review fixture",
                 "source": native.CAPTURE_SOURCE, "observed_at": datetime.now(timezone.utc).isoformat(),
-                "platform": {"system": "Darwin", "version": "27.2.1"}, "editor_version": version,
+                "platform": ({"system": "Windows", "version": "10.0.1",
+                              "vm_id": "00000000-0000-4000-a000-000000000001"} if vm else
+                             {"system": "Darwin", "version": "27.2.1"}), "editor_version": version,
                 "docx_sha256_before_open": visual.sha256_file(cls.docx),
                 "docx_sha256_after_export": visual.sha256_file(cls.docx),
                 "fonts": [{
@@ -309,6 +334,104 @@ class DualNativeReleaseTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as stream:
             code = submission_audit.main(args)
         return code, json.loads(stream.getvalue())
+
+
+class WindowsNativeReleaseTests(_DualEvidence, unittest.TestCase):
+    windows = True
+
+    def test_layout_book_replays_three_distinct_synthetic_signed_origins(self):
+        import layout_evidence as layout
+        word = self.artifacts["word"]
+        wps = self.artifacts["wps"]
+        docx = native.file_record(self.docx)
+        routes = {"word_vm": {"pdf": native.file_record(word["pdf"]),
+                              "receipt": native.file_record(word["render"]),
+                              "request": native.file_record(word["pdf"].parent / "capture-request.json")}}
+        cloud = self.root / "cloud-layout.pdf"
+        with fitz.open() as pages:
+            for text in ("Test cover", "Different pagination"):
+                pages.new_page(width=200, height=190).insert_text((14, 60), text)
+            pages.set_metadata({"creator": "WPS Writer"})
+            pages.save(cloud)
+        for i, (route, system, pdf, count) in enumerate((("wps_mac", "Darwin", wps["pdf"], 3),
+                                                         ("wps_cloud", "Cloud", cloud, 2))):
+            payload = {"protocol": "layout-export/v1", "operation": "native_pdf_export",
+                       "route": route, "system": system, "pages": count, "capture_id": "fixture-" + route,
+                       "docx": docx, "docx_sha256_after_export": docx["sha256"], "pdf": native.file_record(pdf),
+                       "editor_version": "12.3", "observed_at": datetime.now(timezone.utc).isoformat()}
+            for j, field_name in enumerate(("open_snapshot", "export_snapshot")):
+                image = self.root / f"{route}-{field_name}.png"
+                Image.new("RGB", (50, 50), (120 * i, 130 * j, 40)).save(image)
+                payload[field_name] = native.file_record(image)
+            proof = _sign(_write(self.root / f"{route}.json", payload), wps["key"])
+            routes[route] = {"pdf": payload["pdf"], "receipt": native.file_record(proof)}
+        job = _write(self.root / "layout-job.json", {"mode": "formal", "profile": "personal-three",
+                                                      "docx": docx, "routes": routes, "version": "synthetic"})
+        folder = self.root / "three-origins"
+        inventory = layout.book(job, folder, True)
+        self.assertEqual(inventory["provenance_gaps"], [])
+        starter = folder / "review-starter.json"
+        unread = layout.audit(folder, starter, personal=True)
+        self.assertEqual((unread["requested"], unread["reviewed"], unread["status"]), (8, 0, "review"))
+        for route in routes:
+            self.assertIsNotNone(unread["by_route"][route]["origin"])
+        # Fully signed exports still do not prove visual inspection.
+        self.assertEqual(unread["native_release"], "not_assessed")
+        routes["wps_cloud"]["receipt"] = routes["wps_mac"]["receipt"]
+        with self.assertRaisesRegex(ValueError, "changed|stale"):
+            _write(job, {**json.loads(job.read_bytes()), "routes": routes})
+            layout.audit(folder, starter, personal=True)
+
+    def test_frozen_word_requires_both_independent_observers(self):
+        code, report = self.audit()
+        self.assertEqual(code, 0, report["dual_native_release"])
+        self.assertTrue(report["submission_ready"])
+        self.assertFalse(self.audit(word=False)[1]["submission_ready"])
+        self.assertFalse(self.audit(wps=False)[1]["submission_ready"])
+
+    def test_resigned_observation_cannot_substitute_platform_or_request(self):
+        files = self.artifacts["word"]
+        for variant in ("os", "version", "new-request", "different-guest"):
+            data = json.loads(files["receipt"].read_bytes())
+            platform = data["observation"]["platform"]
+            if variant == "new-request":
+                path = self.root / "replaced-request.json"
+                native.main(["prepare-capture", str(self.docx), "--editor", "word", "--out", str(path)])
+                data["files"]["capture_request"] = native.file_record(path)
+            elif variant == "os":
+                platform["system"] = "Darwin"
+            elif variant == "different-guest":
+                platform["vm_id"] = "00000000-0000-4000-a000-000000000002"
+            else:
+                platform["version"] = "10.5"
+            fake = _sign(_write(self.root / f"{variant}-receipt.json", data), files["key"])
+            code, report = self.audit(word_receipt=fake)
+            self.assertEqual(code, 2, variant)
+            self.assertEqual(report["dual_native_release"]["editors"]["word"]["status"], "blocked")
+
+    def test_host_seal_includes_the_full_vm_report(self):
+        original = json.loads(self.artifacts["word"]["render"].read_bytes())
+        key = render_attestation.load_key(windows_vm=True)
+        self.assertFalse(render_attestation.verify(original, render_attestation.load_key()))
+        for field in ("system_version", "vm_id", "capture_id", "request_sha256", "docx_after", "pdf_sha256"):
+            altered = deepcopy(original)
+            altered["vm_export"][field] += "1"
+            self.assertFalse(render_attestation.verify(altered, key), field)
+        forged = deepcopy(original)
+        forged["vm_export"]["docx_after"] = "0" * 64
+        forged["attestation"]["signature"] = render_attestation.sign(forged, key)
+        self.assertFalse(render_attestation.verify(forged, key))
+
+
+class DualNativeReleaseTests(_DualEvidence, unittest.TestCase):
+    def test_mac_export_cannot_be_relabeled_as_windows(self):
+        files = self.artifacts["word"]
+        data = json.loads(files["receipt"].read_bytes())
+        data["observation"]["platform"]["system"] = "Windows"
+        path = _sign(_write(self.root / "relabeled.json", data), files["key"])
+        code, report = self.audit(word_receipt=path)
+        self.assertEqual(code, 2)
+        self.assertIn("operating system disagree", report["dual_native_release"]["editors"]["word"]["reason"])
 
     def test_matching_native_evidence_releases_with_allowed_render_difference(self) -> None:
         code, report = self.audit()

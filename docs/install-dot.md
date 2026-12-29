@@ -25,6 +25,12 @@ not authorize installation, native acceptance or a release.
 
 ## Prepare the runtime
 
+The [layout review tools](layout-review.md) use the runtime dependencies.
+Only the PDF engine hit test needs the optional `pypdfium2` version pinned in
+`requirements-test.txt`. Without it the report still shows annotation geometry
+and marks engine hits untested. The Windows export uses an existing Parallels
+installation and Windows Word. It never installs editors or starts a VM.
+
 This release is validated with Python 3.12 on Linux. Other Python/platform
 combinations are not certified by this check. Create a project-local virtual
 environment outside the installed skill directory and install the exact pins:

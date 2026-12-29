@@ -1,6 +1,6 @@
 # Reproducible dependencies for the deterministic parser/auditor test suite.
 # Microsoft Word itself is intentionally not a Python dependency; Word E2E
-# export is a macOS release-stage check rather than a portable CI prerequisite.
+# export is a separate native check on macOS or in a Windows VM.
 # Keep pytest here so the portable test environment does not depend on PATH
 # exposing a user-site console script.
 pytest==9.1.1
@@ -11,3 +11,5 @@ PyMuPDF==1.27.2.3
 Pillow==12.3.0
 pypdf==6.6.2
 PyYAML==6.0.3
+# Exercise real link hit testing in CI. PDFium is optional for other workflows.
+pypdfium2==5.9.0

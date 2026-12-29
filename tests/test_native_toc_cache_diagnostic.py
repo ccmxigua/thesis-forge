@@ -642,6 +642,212 @@ class SavedRefreshSignalTests(TestCase):
         content[-1].append(node('bookmarkEnd', id='88'))
         return d, content
 
+    def _implicit_gallery(self):
+        """Reproduce the observed saved field, with no explicit outline range."""
+        doc, content = self._directory_with_return_range(True)
+        content.remove(content[0])
+        content[-1].remove(content[-1][-1])
+        command = next(content.iter(qn('w:instrText')))
+        command.text = r'TOC \o \z \u \h'
+        return doc, content
+
+    def test_default_gallery_preserves_unknown_range_and_direct_paragraph_break(self):
+        doc, content = self._implicit_gallery()
+        target = list(doc._element.body.iter(qn('w:bookmarkStart')))[-1].getparent()
+        doc.save(self.edited)
+        target[0].append(node("pageBreakBefore", val="1"))
+        doc.save(self.updated)
+        pins = [sha(p) for p in (self.edited, self.updated)]
+        result = self.signals(section_stories=True, target_boundaries=True, title_context=True)
+        self.assertEqual(result['status'], 'diagnostic_only', result['findings'])
+        self.assertEqual([sha(p) for p in (self.edited, self.updated)], pins)
+        for side in ('before', 'after'):
+            data = result[side]
+            self.assertEqual(data['toc_instructions'], [r'TOC \o \z \u \h'])
+            self.assertIsNone(data['signal_context']['explicit_heading_range'])
+            self.assertIsNone(data['signal_context']['targets']['_TocNewa']['direct_page_break_before'])
+            self.assertFalse(any(t['physical_page'] or t['printed_footer'] for t in data['rows']))
+        comp = result['comparison']['refresh_signals']
+        self.assertEqual(comp['page_break_counts'], {'before': 1, 'after': 1})
+        self.assertEqual(comp['rows'][1]['direct_page_break_before'], {'before': None, 'after': True})
+        self.assertEqual(comp['changed_saved_folios'], 0)
+        self.assertEqual(comp['changed_saved_titles'], 0)
+        self.assertIsNone(comp['command'])
+        self.assertIsNone(comp['suggested_offset'])
+        for obj in (result, comp):
+            self.assertFalse(obj['native_verified'] or obj['submission_ready'] or obj['whole_refresh_verified']
+                             or obj['interactive_click_verified'] or obj['printed_folios_verified'])
+        self.assertEqual([sha(p) for p in (self.edited, self.updated)], pins)
+
+    def test_explicit_range_and_direct_break_are_separate_from_inheritance_and_literal_breaks(self):
+        doc = Document(self.updated)
+        targets = list(doc._element.body.iter(qn('w:bookmarkStart')))
+        doc.styles['Heading 1'].paragraph_format.page_break_before = True
+        targets[1].getparent()[0].append(node('pageBreakBefore', val='off'))
+        doc.save(self.updated)
+        result = self.signals(signal_control=self.control, signal_control_sha=sha(self.control))
+        self.assertEqual(result['status'], 'diagnostic_only', result['findings'])
+        for side in ('before', 'after', 'control'):
+            self.assertEqual(result[side]['signal_context']['explicit_heading_range'], [1, 3])
+        rows = result['comparison']['refresh_signals']['rows']
+        self.assertEqual(rows[0]['direct_page_break_before'], dict(before=None, after=None, control=None))
+        self.assertEqual(rows[1]['direct_page_break_before'], dict(before=None, after=False, control=None))
+        self.assertEqual(rows[1]['preceding_body_page_breaks'], dict(before=1, after=1, control=0))
+
+    def test_implicit_gallery_rejects_ambiguous_structure_and_unrecognized_instructions(self):
+        seed = self.updated.read_bytes()
+        for case in ('bare', 'leading', 'trailing', 'extra_property', 'extra_end_properties',
+                     'broken_gallery', 'different_gallery', 'repeat_id', 'aliased_id', 'bound', 'alternate',
+                     'no_hyperlink', 'extra_flag', 'malformed_range', 'incomplete_range',
+                     'unquoted_range', 'suspicious_whitespace', 'no_outline', 'outer_link',
+                     'merged_end', 'start_row', 'missing_id', 'locked', 'attribute'):
+            with self.subTest(case=case):
+                self.updated.write_bytes(seed)
+                doc, content = self._implicit_gallery()
+                sdt = content.getparent()
+                props = sdt[0]
+                field = next(content.iter(qn('w:instrText')))
+                commands = {
+                    'alternate': r'TOC \o \h \z \u',
+                    'no_hyperlink': r'TOC \o \z \u',
+                    'extra_flag': r'TOC \o \z \u \h \h',
+                    'malformed_range': r'TOC \o "" \z \u \h',
+                    'incomplete_range': r'TOC \o "1-" \z \u \h',
+                    'unquoted_range': r'TOC \o 1-9 \z \u \h',
+                    'suspicious_whitespace': 'TOC\u00A0' + r'\o \z \u \h',
+                    'no_outline': r'TOC \z \u \h',
+                }
+                if case in commands:
+                    field.text = commands[case]
+                elif case == 'bare':
+                    for p in list(content):
+                        sdt.addprevious(p)
+                    sdt.getparent().remove(sdt)
+                elif case == 'leading':
+                    content.insert(0, node('p'))
+                elif case == 'trailing':
+                    content.append(node('p'))
+                elif case == 'extra_property':
+                    props.append(node('tag', val='unexpected'))
+                elif case == 'extra_end_properties':
+                    sdt.insert(1, node('sdtEndPr'))
+                elif case == 'broken_gallery':
+                    props[1].remove(props[1][1])
+                elif case == 'different_gallery':
+                    props[1][0].set(qn('w:val'), 'Other')
+                elif case in ('repeat_id', 'aliased_id'):
+                    other, properties = node('sdt'), node('sdtPr')
+                    properties.append(node('id', val='880' if case == 'repeat_id' else '+0880'))
+                    other.extend([properties, node('sdtContent')])
+                    sdt.addnext(other)
+                elif case == 'bound':
+                    props.append(node('dataBinding'))
+                elif case == 'outer_link':
+                    field.text += r' \b selector'
+                elif case == 'merged_end':
+                    content[-2].append(content[-1][-1])
+                    content.remove(content[-1])
+                elif case == 'start_row':
+                    p = node('p')
+                    p.extend(list(content[0][:3]))
+                    content.insert(0, p)
+                elif case == 'missing_id':
+                    props.remove(props[0])
+                elif case == 'locked':
+                    props.append(node('lock', val='contentLocked'))
+                elif case == 'attribute':
+                    content.set('{urn:not-word}id','7')
+                else:
+                    self.fail(case)
+                doc.save(self.updated)
+                pin = sha(self.updated)
+                result = self.signals()
+                self.assertEqual(result['status'], 'hold', case)
+                self.assertNotIn('comparison', result)
+                self.assertEqual(sha(self.updated), pin)
+
+    def test_direct_page_break_before_rejects_ambiguity_without_counting_or_editing(self):
+        seed = self.updated.read_bytes()
+        for case in ('duplicate', 'unsupported_value', 'foreign_attr', 'child', 'nested',
+                     'lookalike', 'in_run', 'outside_ppr', 'non_canonical_case', 'empty_value'):
+            with self.subTest(case=case):
+                self.updated.write_bytes(seed)
+                doc = Document(self.updated)
+                p = next(doc._element.body.iter(qn('w:bookmarkStart'))).getparent()
+                flag = node('pageBreakBefore')
+                p[0].append(flag)
+                if case == 'duplicate':
+                    p[0].append(node('pageBreakBefore', val='off'))
+                elif case == 'unsupported_value':
+                    flag.set(qn('w:val'), '2')
+                elif case == 'foreign_attr':
+                    flag.set('{urn:other}val', 'false')
+                elif case == 'child':
+                    flag.append(node('other'))
+                elif case == 'nested':
+                    inner = node('pPr')
+                    inner.append(flag)
+                    p[0].append(inner)
+                elif case == 'lookalike':
+                    flag.tag = '{urn:other}pageBreakBefore'
+                elif case == 'in_run':
+                    props = node('rPr')
+                    props.append(flag)
+                    p.find(qn('w:r')).insert(0, props)
+                elif case == 'outside_ppr':
+                    p.append(flag)
+                elif case == 'non_canonical_case':
+                    flag.set(qn('w:val'), 'True')
+                elif case == 'empty_value':
+                    flag.set(qn('w:val'), '')
+                else:
+                    self.fail(case)
+                doc.save(self.updated)
+                pin = sha(self.updated)
+                result = self.signals()
+                self.assertEqual(result['status'], 'hold', case)
+                self.assertNotIn('comparison', result)
+                self.assertEqual(sha(self.updated), pin)
+
+    def test_direct_break_boolean_variants_preserve_literal_break_count(self):
+        seed = self.updated.read_bytes()
+        for raw in (None, 'on', '1', 'true', '0', 'false', 'off'):
+            with self.subTest(raw=raw):
+                self.updated.write_bytes(seed)
+                doc = Document(self.updated)
+                target = next(doc._element.body.iter(qn('w:bookmarkStart'))).getparent()
+                flag = node('pageBreakBefore')
+                if raw is not None:
+                    flag.set(qn('w:val'), raw)
+                target[0].append(flag)
+                doc.save(self.updated)
+                result = self.signals()
+                self.assertEqual(result['status'], 'diagnostic_only', result['findings'])
+                comp = result['comparison']['refresh_signals']
+                self.assertEqual(comp['page_break_counts'], {'before':1, 'after':1})
+                self.assertEqual(comp['rows'][0]['direct_page_break_before'],
+                                 {'before':None, 'after':raw in (None, 'on', '1', 'true')})
+                self.assertIsNone(comp['rows'][0]['physical_page'])
+                self.assertIsNone(comp['rows'][0]['printed_footer'])
+
+    def test_gallery_level_filter_does_not_count_excluded_target_as_unchanged(self):
+        doc, content = self._implicit_gallery()
+        doc.save(self.edited)
+        next(content.iter(qn('w:instrText'))).text = r'TOC \o "1-1" \z \u \h'
+        content.remove(content[1])
+        doc.save(self.updated)
+        result = self.signals()
+        self.assertEqual(result['status'], 'diagnostic_only', result['findings'])
+        self.assertIsNone(result['before']['signal_context']['explicit_heading_range'])
+        self.assertEqual(result['after']['signal_context']['explicit_heading_range'], [1,1])
+        comp = result['comparison']['refresh_signals']
+        self.assertEqual(comp['correspondence_status'], 'hold')
+        self.assertEqual(comp['unresolved_before'], ['_TocNewb'])
+        self.assertEqual(len(comp['rows']), 1)
+        self.assertIsNone(comp['changed_saved_titles'])
+        self.assertIsNone(comp['changed_saved_folios'])
+        self.assertFalse(result['native_verified'] or result['submission_ready'])
+
     def test_outer_return_range_in_directory_control_is_read_only(self):
         from io import BytesIO
         from native_toc_cache_diagnostic import saved_rows
@@ -788,6 +994,154 @@ class SavedRefreshSignalTests(TestCase):
         from section_property_order import normalize_sections
         normalize_sections([s._sectPr for s in d.sections])
         return d
+
+    def _with_heading_point(self, path, position='between_runs', *, caches=None):
+        """A saved editor return point nested within a full heading target."""
+        d = self._chapter_headers(path, caches or ['Other Chapter'] * 2)
+        target, = [p for p in d.paragraphs if p.text == 'Other Chapter']
+        p = target._p
+        start = p.find(qn('w:bookmarkStart'))
+        end = p.find(qn('w:bookmarkEnd'))
+        target.runs[0].text = 'Other '
+        tail = target.add_run('Chapter')._r
+        end.addprevious(tail)
+        point, finish = node('bookmarkStart', id='82', name='_GoBack'), node('bookmarkEnd', id='82')
+        slot = {'between_runs':tail, 'before_text':p.find(qn('w:r')), 'after_text':end}[position]
+        slot.addprevious(point)
+        point.addnext(finish)
+        return d, p, start, end, point, finish
+
+    def test_heading_return_point_preserves_strict_comparison_and_nested_chapter_evidence(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from saved_docx_guard import check_cache_write_scope
+        from native_toc_cache_diagnostic import saved_rows
+        for path, position in ((self.edited, 'between_runs'), (self.updated, 'before_text')):
+            doc, *_ = self._with_heading_point(path, position)
+            doc.settings.element.append(node('documentProtection', enforcement='0'))
+            doc.save(path)
+        copies = [p.read_bytes() for p in (self.edited, self.updated)]
+        with self.assertRaisesRegex(ValueError, 'unsupported_or_empty_toc_result'):
+            saved_rows(Document(BytesIO(copies[0])))
+        original = [saved_rows(Document(BytesIO(b)), refresh_signals=True)[0] for b in copies]
+        result = self.signals(section_stories=True, title_context=True, target_boundaries=True)
+        self.assertEqual(result['status'], 'diagnostic_only', result['findings'])
+        for i, (side, anchor, position) in enumerate((
+                ('before', 'b', 'between_runs'), ('after', '_TocNewb', 'before_text'))):
+            item = result[side]
+            self.assertEqual(original[i], item['rows'])
+            self.assertEqual(item['rows'][1]['target_bookmarks'], [anchor])
+            self.assertEqual(item['signal_context']['targets'][anchor]['editor_return_point'], position)
+            self.assertNotIn('editor_return_point', item['signal_context']['targets'][item['rows'][0]['anchor']])
+            self.assertNotIn('_GoBack', json.dumps(item))
+            detail = item['saved_chapter_headers']
+            self.assertEqual(detail['status'], 'diagnostic_only', detail)
+            self.assertEqual(detail['common_heading_section'], 3)
+            self.assertEqual(detail['cross_section_matches'], [2])
+            self.assertFalse(detail['native_live_update_verified'] or detail['printed_header_verified'])
+            with ZipFile(BytesIO(copies[i])) as z, self.assertRaisesRegex(ValueError, 'cache_protected_or_revised'):
+                check_cache_write_scope(z)
+        self.assertEqual(result['comparison']['refresh_signals']['changed_saved_folios'], 2)
+        self.assertIsNone(result['comparison']['refresh_signals']['command'])
+        self.assertFalse(any(result[k] for k in ('native_verified','whole_refresh_verified',
+                                                'submission_ready','printed_folios_verified',
+                                                'interactive_click_verified')))
+        self.assertEqual(copies, [p.read_bytes() for p in (self.edited, self.updated)])
+
+    def test_trailing_return_point_and_distinct_or_unknown_chapter_values(self):
+        d, *_ = self._with_heading_point(self.updated, 'after_text', caches=['Afterword','Other Chapter'])
+        d.save(self.updated)
+        result = self.signals(section_stories=True)
+        self.assertEqual(result['status'], 'diagnostic_only', result['findings'])
+        target = result['after']['signal_context']['targets']['_TocNewb']
+        self.assertEqual(target['editor_return_point'], 'after_text')
+        detail = result['after']['saved_chapter_headers']
+        self.assertIsNone(detail['common_heading_section'])
+        self.assertEqual(detail['cross_section_matches'], [])
+        for s in list(d.sections)[1:]:
+            s.header.paragraphs[0]._p.find('.//'+qn('w:t')).text = 'Former chapter'
+        d.save(self.updated)
+        detail = self.signals(section_stories=True)['after']['saved_chapter_headers']
+        self.assertEqual(detail['status'], 'diagnostic_only')
+        self.assertIsNone(detail['common_heading_section'])
+        self.assertEqual([r['cache_match'] for r in detail['rows']], ['no_exact_heading'] * 2)
+
+    def test_reject_ambiguous_or_referenced_heading_return_point(self):
+        from tests.test_native_toc_folio_gate import field
+        pristine = self.updated.read_bytes()
+        for case in ('range', 'outside_start', 'outside_end', 'split_target', 'tail', 'extra_attr',
+                     'foreign_end', 'content', 'case', 'suffix', 'other', 'second', 'active_target',
+                     'split_ref', 'footer_ref', 'hyperlink', 'doc_location', 'simple', 'partial_alias',
+                     'shadow', 'extra_run', 'id_conflict', 'inside_run', 'missing_end'):
+            with self.subTest(case=case):
+                self.updated.write_bytes(pristine)
+                d, p, start, end, point, finish = self._with_heading_point(self.updated)
+                if case == 'range':
+                    end.addprevious(finish)
+                elif case == 'outside_start':
+                    start.addprevious(point)
+                    start.addprevious(finish)
+                elif case == 'outside_end':
+                    end.addnext(finish)
+                    end.addnext(point)
+                elif case == 'split_target':
+                    point.addprevious(end)
+                elif case == 'tail':
+                    point.tail = 'unbound text'
+                elif case == 'extra_attr':
+                    point.set(qn('w:colFirst'),'0')
+                elif case == 'foreign_end':
+                    finish.set('{urn:other}id','82')
+                elif case == 'content':
+                    point.append(node('t'))
+                elif case in ('case','suffix','other'):
+                    point.set(qn('w:name'), {'case':'_GOBACK','suffix':'_GoBack1','other':'Alias'}[case])
+                elif case == 'second':
+                    q = d.sections[0].footer.paragraphs[0]._p
+                    q.extend([node('bookmarkStart', name='_GoBack', id='93'), node('bookmarkEnd', id='93')])
+                elif case == 'active_target':
+                    start.set(qn('w:name'),'_GoBack')
+                    point.set(qn('w:name'),'_TocNewb')
+                elif case == 'split_ref':
+                    q = d.add_paragraph()
+                    field(q,' REF _Go','value')
+                    t = next(q._p.iter(qn('w:instrText')))
+                    r = node('r')
+                    code = node('instrText')
+                    code.text = 'Back '
+                    r.append(code)
+                    t.getparent().addnext(r)
+                elif case == 'footer_ref':
+                    field(d.sections[0].footer.add_paragraph(), ' REF _GoBack ', 'old')
+                elif case in ('hyperlink', 'doc_location'):
+                    attr = 'anchor' if case == 'hyperlink' else 'docLocation'
+                    d.add_paragraph()._p.append(node('hyperlink', **{attr:'_GoBack'}))
+                elif case == 'simple':
+                    d.add_paragraph()._p.append(node('fldSimple', instr=' REF _goBack '))
+                elif case == 'partial_alias':
+                    point.addprevious(node('bookmarkStart', name='Alias', id='81'))
+                    end.addprevious(node('bookmarkEnd', id='81'))
+                elif case == 'shadow':
+                    point.addprevious(node('bookmarkStart', name='_GoBack2', id='81'))
+                    finish.addnext(node('bookmarkEnd', id='81'))
+                elif case == 'extra_run':
+                    point.addnext(node('r'))
+                elif case == 'id_conflict':
+                    finish.set(qn('w:id'),start.get(qn('w:id')))
+                elif case == 'inside_run':
+                    run = p.find(qn('w:r'))
+                    run.extend([point, finish])
+                elif case == 'missing_end':
+                    p.remove(finish)
+                else:
+                    self.fail(case)
+                d.save(self.updated)
+                initial = sha(self.updated)
+                result = self.signals(section_stories=True)
+                self.assertEqual(result['status'], 'hold', case)
+                self.assertNotIn('comparison', result)
+                self.assertNotIn('after', result)
+                self.assertEqual(sha(self.updated), initial)
 
     def test_section_cache_observations_never_attest_live_headers_or_grant_writes(self):
         from saved_docx_guard import check_cache_write_scope

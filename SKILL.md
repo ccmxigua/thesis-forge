@@ -241,11 +241,17 @@ Verify the edited body and old TOC before activating the command. A saved
 indicator can precede the actual download revision. Use the
 [saved refresh signals](docs/word-web-post-native-cache-candidates.md#separate-saved-title-changes-from-folio-changes)
 option when a save converts local links or a rebuild changes bookmark names.
+Check the target's `direct_page_break_before` separately from literal break
+counts. Keep an omitted `explicit_heading_range` unknown. Compare the same
+targets after changing a directory level and retain any unmatched rows.
 If the editor offers only one update command, leave unobserved modes open.
 For section-local chapter headers, combine `--refresh-signals` with
 `--section-stories` and inspect each `saved_chapter_headers` result. Record
-a cache matching another chapter even if the export is correct. Keep live
-display, reopened display, print and export results separate.
+a cache matching another chapter even if the export is correct. Check both
+the edited chapter and an unchanged chapter on reopening. Inspect
+`cross_section_matches` and any `editor_return_point` without using a
+return point as a link or title. Keep live display, reopened display, print
+and export results separate.
 
 When comparing an automatic TOC number with a separate ordinary bookmark,
 use the [paired link diagnostic](docs/word-web-post-native-cache-candidates.md#j-compare-ordinary-numeral-links-and-a-native-automatic-directory).

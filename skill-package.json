@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.29-candidate-r44-wps-review",
+  "version": "1.0.4-rc.30-candidate-r45-wps-review",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",

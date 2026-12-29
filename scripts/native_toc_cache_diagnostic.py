@@ -340,7 +340,8 @@ def observe(path, expected, *, title_context=False, pdf_request=None, section_st
         rows, codes, controls = saved_rows(doc, refresh_signals=refresh_signals, signal_archive=z)
         if refresh_signals:
             from toc_refresh_signals import saved_chapter_headers, signal_context
-            extra["signal_context"] = signal_context(doc, rows)
+            extra["signal_context"] = signal_context(
+                doc, rows, toc_instructions=codes, archive=z)
             if section_stories:
                 extra["saved_chapter_headers"] = saved_chapter_headers(
                     doc, z, extra["section_stories"], rows, extra["signal_context"])

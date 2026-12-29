@@ -428,6 +428,32 @@ ambiguous ranges, hidden results, dirty or locked controls and unsupported
 field instructions hold. The default parser, candidate writers and strict
 native checks retain their existing scopes.
 
+A newly inserted Word web directory can store `TOC \o \z \u \h`
+without an explicit heading range. The read-only comparison recognizes
+this form only in a plain, uniquely identified built-in directory control
+with nested local fields, the first link in the opening paragraph and a
+separate end-only paragraph. `signal_context.explicit_heading_range` stays
+null in that case. A literal range is reported as a pair of levels.
+Record the setting shown by the editor independently. A change in the
+included rows can leave individual matches available but must withhold
+the complete-set totals.
+
+For each matched target, inspect `direct_page_break_before` separately from
+the literal break counts. True and false report a direct paragraph setting.
+Null means the paragraph has no direct declaration. Styles and defaults
+can still affect layout. A malformed or ambiguous direct flag withholds
+the comparison. None of these observations locates a rendered page.
+
+In an anonymous Word web experiment, enabling only Page break before
+on the first subheading moved that heading to the next page. Freshly
+inserted directories on either side showed 2, 3, 4, 5 and 2, 3, 5, 6.
+Only the last two labels changed. Showing just level one gave 2 and 5.
+Showing two levels restored the four labels. After closing and reopening,
+the four targets were on physical pages 3, 4, 6 and 6 with visible editor
+footers 8, 9, 11 and 11. The two rows on page 6 alone rule out a uniform
+offset for this case. Rebuilding a directory or filtering its levels
+cannot stand in for observing a particular update command.
+
 Some editors enclose the directory in a return bookmark. The read-only
 comparison accepts an exact, unreferenced `_GoBack` pair in a single
 `Table of Contents` gallery control. It must start before the literal title,
@@ -435,6 +461,16 @@ outside the field, and finish immediately after the outer field end on the
 final row or a dedicated end paragraph. Other markers, additional content,
 bindings and bookmark references in any saved story withhold this result.
 Keep the bookmark and original package intact.
+
+An editor can also save one zero-width `_GoBack` inside an existing heading
+bookmark after a text edit. The read-only comparison identifies an exact,
+unreferenced, adjacent start and end pair strictly inside the target. The
+full heading must still be enclosed by every target alias. An optional
+`editor_return_point` in `signal_context.targets` reports the location as
+`before_text`, `between_runs` or `after_text`. The point supplies no evidence
+about the last editor, current caret, link target or chapter identity.
+A range, extra content, ambiguous ownership or any field or link consuming
+the point blocks the observation. No bookmark is removed from the file.
 
 Review `comparison.refresh_signals` alongside the ordinary bookmark comparison.
 A rebuilt TOC can replace every automatic target name. For each match the
@@ -483,6 +519,20 @@ Shared or inherited headers, first-page or even-page alternatives, ambiguous
 headings and unsupported section boundaries withhold the chapter rows.
 A chapter hold leaves the separate TOC observations available. No file is
 rewritten and existing protection and release checks still apply.
+
+For a resolved comparison, `cross_section_matches` lists sections whose
+saved header text equals the exact title of another chapter. Inspect each
+row for unrecognized text as well. `common_heading_section` gives the single
+section whose title matches every observed header, or null if that cannot
+be established. Inspect unchanged chapters as well as the edited one.
+On an anonymous two-chapter control, replacing one ordinary body character
+in the second, first and second chapters in turn changed both saved headers
+to the title of the edited chapter each time. Neither headings nor page
+breaks changed. After a separate title edit, reopening displayed the new
+title over both chapters. The corresponding selected-page PDF had correct
+headers on both chapters' opening and continuation pages. Preserve each
+download and its hash. The ordering alone cannot identify the host's
+internal selection rule.
 
 For an online edit, inspect both the chapter start and a continuation page
 before refreshing, after each command, after a real close and reopen, and in

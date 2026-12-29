@@ -140,14 +140,9 @@ def _unreferenced_return_range(archive):
                     need("_goback" not in value.casefold(), ROW)
 
 
-def _directory_return_end(container, first, last, styles, archive):
-    """Prove a single editor return range around a complete TOC, outside its fields."""
-    if container.tag != W+"sdtContent":
-        return None
-    marks = list(container.iter(W+"bookmarkStart", W+"bookmarkEnd"))
-    if not (any(m.get(W+"name", "").casefold() == "_goback" for m in marks)
-            or (len(last) and last[-1].tag == W+"bookmarkEnd")):
-        return None
+def _check_directory_gallery(container):
+    """Check the exact plain built-in gallery shared by both editor cases."""
+    need(container.tag == W+"sdtContent", ROW)
     sdt = container.getparent()
     need([n.tag for n in sdt] == [W+"sdtPr", W+"sdtContent"] and not sdt.attrib
          and not container.attrib and not sdt[0].attrib, ROW)
@@ -157,12 +152,27 @@ def _directory_return_end(container, first, last, styles, archive):
     need(set(ident.attrib) == {W+"val"} and not len(ident)
          and re.fullmatch(r"-?(?:0|[1-9][0-9]{0,9})", ident.get(W+"val"))
          and -(2**31) <= int(ident.get(W+"val")) < 2**31, ROW)
-    identifiers = container.getparent().getparent().iter(W+"sdtPr")
-    need(sum(n.get(W+"val") == ident.get(W+"val")
-             for group in identifiers for n in group.findall(W+"id")) == 1, ROW)
+    # Decimal spellings such as +0880 and 880 can name the same control.
+    number = int(ident.get(W+"val"))
+    for group in sdt.getparent().iter(W+"sdtPr"):
+        for other in group.findall(W+"id"):
+            token = other.get(W+"val", "").strip()
+            need(re.fullmatch(r"[+-]?[0-9]{1,10}", token)
+                 and (other is ident or int(token) != number), ROW)
     need(not kind.attrib and [n.tag for n in kind] == [W+"docPartGallery", W+"docPartUnique"]
          and dict(kind[0].attrib) == {W+"val":"Table of Contents"} and not len(kind[0])
          and not kind[1].attrib and not len(kind[1]), ROW)
+
+
+def _directory_return_end(container, first, last, styles, archive):
+    """Prove a single editor return range around a complete TOC, outside its fields."""
+    if container.tag != W+"sdtContent":
+        return None
+    marks = list(container.iter(W+"bookmarkStart", W+"bookmarkEnd"))
+    if not (any(m.get(W+"name", "").casefold() == "_goback" for m in marks)
+            or (len(last) and last[-1].tag == W+"bookmarkEnd")):
+        return None
+    _check_directory_gallery(container)
     need(len(marks) == 2 and len(container) >= 2 and container[1] is first
          and container[-1] is last and container[0].tag == W+"p", ROW)
     title, (start, end) = container[0], marks
@@ -182,15 +192,23 @@ def _directory_return_end(container, first, last, styles, archive):
     return end
 
 
+def _declared_heading_range(code):
+    """Retain the omission in the observed gallery field. No inferred levels."""
+    if code == r"TOC \o \z \u \h":
+        return None
+    command = re.fullmatch(r'TOC\s+\\o\s+"([1-9])-([1-9])"((?:\s+\\[hzu]){1,3})',
+                           code.strip(), re.ASCII | re.I)
+    need(command and command[1] <= command[2], ROW)
+    flags = command[3].lower().split()
+    need(r"\h" in flags and len(flags) == len(set(flags)), ROW)
+    return [int(command[1]), int(command[2])]
+
+
 def signal_links(doc, toc, *, archive=None):
     """Verify all paragraphs in one container, including the optional end-only row."""
     need(toc["parent"] is None and toc["children"] and not toc["unsafe"]
          and not toc["simple_fields"], ROW)
-    command = re.fullmatch(r'TOC\s+\\o\s+"([1-9])-([1-9])"((?:\s+\\[hzu]){1,3})',
-                           "".join(toc["instruction"]).strip(), re.ASCII | re.I)
-    need(command and command[1] <= command[2], ROW)
-    flags = command[3].lower().split()
-    need(r"\h" in flags and len(flags) == len(set(flags)), ROW)
+    levels = _declared_heading_range("".join(toc["instruction"]))
     body = doc._element.body
     first, last = [ancestor(toc[k], "p") for k in ("begin", "end")]
     need(first is not None and last is not None and first.getparent() is last.getparent(), ROW)
@@ -211,6 +229,13 @@ def signal_links(doc, toc, *, archive=None):
     check_literal_defaults(doc.styles.element, styles)
     return_end = _directory_return_end(container, first, last, styles, archive)
     markup = toc["children"][0]["opcode"] == "PAGEREF"
+    if levels is None:
+        # The native gallery omits the range. Keep this exception to its
+        # observed nested rows, from the first link to an end-only paragraph.
+        _check_directory_gallery(container)
+        need(not markup and return_end is None and first is container[0] and last is container[-1]
+             and len(container) == len(toc["children"])+1 and len(last) == 1
+             and _payload(last[0]) is toc["end"], ROW)
     by_p = {}
     for frame in toc["children"]:
         p = ancestor(frame["begin"], "p")
@@ -249,9 +274,56 @@ def _para_id(p):
     return None
 
 
-def signal_context(doc, rows):
+def _heading_ranges(p, anchor, runs, archive):
+    """Separate a proven insertion point from full-title aliases, without editing XML."""
+    starts, ends = p.findall(W+"bookmarkStart"), p.findall(W+"bookmarkEnd")
+    points = [m for m in starts if m.get(W+"name") == "_GoBack"]
+    if not points:
+        return starts, ends, None
+    # inspect_structure already requires unique names, paired IDs and one owner
+    # across all stories. The point must also be strictly inside the real target.
+    need(len(points) == 1 and anchor.casefold() != "_goback", TARGET)
+    point = points[0]
+    finish = point.getnext()
+    need(set(point.attrib) == {W+"id", W+"name"} and not len(point)
+         and finish is not None and finish.tag == W+"bookmarkEnd" and not len(finish)
+         and dict(finish.attrib) == {W+"id":point.get(W+"id")}
+         and not (point.text or "").strip() and not (finish.text or "").strip(), TARGET)
+    starts.remove(point)
+    ends.remove(finish)
+    target = next((m for m in starts if m.get(W+"name") == anchor), None)
+    need(target is not None and p.index(target) < p.index(point)
+         and any(m.get(W+"id") == target.get(W+"id") and p.index(m) > p.index(finish)
+                 for m in ends), TARGET)
+    _unreferenced_return_range(archive)
+    if p.index(finish) < p.index(runs[0]):
+        position = "before_text"
+    elif p.index(point) > p.index(runs[-1]):
+        position = "after_text"
+    else:
+        position = "between_runs"
+    return starts, ends, position
+
+
+def _direct_page_break_before(p):
+    """Return the target's saved direct flag, with None for no declaration."""
+    flags = [n for n in p.iter()
+             if isinstance(n.tag, str) and ET.QName(n).localname == "pageBreakBefore"]
+    if not flags:
+        return None
+    reason = "refresh_signal_page_break_scope"
+    flag = flags[0]
+    need(len(flags) == 1 and flag.tag == W+"pageBreakBefore" and flag.getparent() is p[0]
+         and not len(flag) and set(flag.attrib) <= {W+"val"}, reason)
+    value = flag.get(W+"val", "true")
+    need(value in ("1", "true", "on", "0", "false", "off"), reason)
+    return value in ("1", "true", "on")
+
+
+def signal_context(doc, rows, *, toc_instructions, archive=None):
     """Collect only direct, complete, visible, explicitly styled heading bookmarks."""
-    need(rows, "refresh_signal_toc_missing")
+    need(rows and len(toc_instructions) == 1, "refresh_signal_toc_missing")
+    levels = _declared_heading_range(toc_instructions[0])
     body = doc._element.body
     styles = {s.style_id:s for s in doc.styles}
     marks = {m.get(W+"name"):m for m in body.iter(W+"bookmarkStart")}
@@ -298,8 +370,7 @@ def signal_context(doc, rows):
              and text_of(p).strip() and text_of(p) == text_of(p).strip(), TARGET)
         # Every shared alias must span exactly the same heading, never a point
         # or a partial range. inspect_structure checks the global bookmark graph.
-        starts = p.findall(W+"bookmarkStart")
-        ends = p.findall(W+"bookmarkEnd")
+        starts, ends, point = _heading_ranges(p, anchor, runs, archive)
         need({n.get(W+"id") for n in starts} == {n.get(W+"id") for n in ends}
              and all(p.index(n) < p.index(runs[0]) for n in starts)
              and all(p.index(n) > p.index(runs[-1]) for n in ends)
@@ -314,14 +385,17 @@ def signal_context(doc, rows):
         context[anchor] = {"paragraph_id":pid if unique else None,
                            "paragraph_id_state":"unique" if unique else "absent" if absent else "unresolved",
                            "preceding_body_page_breaks":cumulative[p],
+                           "direct_page_break_before":_direct_page_break_before(p),
                            "style":style, "outline_level":level}
+        if point is not None:
+            context[anchor]["editor_return_point"] = point
     section_issues = []
     for index, section in enumerate(doc.sections, 1):
         issue = inspect_section_order(section._sectPr)[1]
         if issue:
             section_issues.append({"section":index, "code":issue["code"]})
     return {"targets":context, "body_page_break_count":total_breaks,
-            "section_order_issues":section_issues,
+            "explicit_heading_range":levels, "section_order_issues":section_issues,
             "_bookmark_keys":sorted(_name_key(n) for n in marks)}
 
 
@@ -416,7 +490,12 @@ def saved_chapter_headers(doc, archive, stories, rows, context):
     report = {"protocol":"saved_chapter_header_caches_v1", "status":"hold", "findings":[],
               "native_live_update_verified":False, "printed_header_verified":False, "rows":[]}
     try:
-        report["rows"] = _chapter_rows(doc, archive, stories, rows, context)
+        observed = _chapter_rows(doc, archive, stories, rows, context)
+        report["rows"] = observed
+        matches = {r["matching_heading_section"] for r in observed}
+        report["common_heading_section"] = next(iter(matches)) if len(matches) == 1 else None
+        report["cross_section_matches"] = [r["section"] for r in observed
+                                           if r["cache_match"] == "different_section"]
         report["status"] = "diagnostic_only"
     except ValueError as error:
         code = str(error)
@@ -531,6 +610,8 @@ def compare_signals(before, after, control=None):
                 "folio_changed":old["cached_folio"] != new["cached_folio"],
                 "title_now_matches_target":new["title"] == new["target"],
                 "wrong_before_now_matches":old["title"] != old["target"] and new["title"] == new["target"],
+                "direct_page_break_before":{"before":detail["direct_page_break_before"],
+                                            "after":_detail(after, new)["direct_page_break_before"]},
                 "preceding_body_page_breaks":{"before":detail["preceding_body_page_breaks"],
                                               "after":_detail(after, new)["preceding_body_page_breaks"]},
                 "control_same_length_rename":None, "physical_page":None, "printed_footer":None}
@@ -539,7 +620,8 @@ def compare_signals(before, after, control=None):
             control_matched.add(name)
             item["control_same_length_rename"] = (old["title"] != old["target"]
                                                    and len(old["title"]) == len(old["target"]))
-            item["preceding_body_page_breaks"]["control"] = _detail(control, base)["preceding_body_page_breaks"]
+            for flag in ("preceding_body_page_breaks", "direct_page_break_before"):
+                item[flag]["control"] = _detail(control, base)[flag]
         report["rows"].append(item)
     report["unresolved_after"] = [r["anchor"] for r in after["rows"] if r["anchor"] not in matched]
     if not report["unresolved_before"] and not report["unresolved_after"]:

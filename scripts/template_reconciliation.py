@@ -923,7 +923,18 @@ def _bibliography_edition_holds(clauses, evidence, sources):
     )
     def directive_kind(text):
         text = normalized(text).lstrip()
-        if (re.match(r"^[\[【]\s*\d+\s*[\]】]", text)
+        numbered_prefix = re.match(r"^[\[【]\s*\d+\s*[\]】]\s*", text)
+        # Numbered bibliographic samples stay mentions; numbered school
+        # clauses such as "【1】参考文献著录应遵照..." remain directives.
+        bibliographic_sample = bool(
+            numbered_prefix and (
+                re.search(r"\[(?:EB/OL|DB/OL|CP/DK|[SMJDCNPRZ])\]", text, re.I)
+                or re.match(r"^[\[【]\s*\d+\s*[\]】]\s*\S+?\.\s+\S+", text)
+            )
+        )
+        if numbered_prefix and not bibliographic_sample:
+            text = text[numbered_prefix.end():].lstrip()
+        if (bibliographic_sample
                 or not re.search(r"参考文献|著录|引用格式|bibliograph|reference", text, re.I)
                 or re.match(r"^(?:示例|样例|举例|例句)\s*[:：]", text)
                 or re.match(bibliography_label + r"\s*(?:示例|样例|举例|例句)\s*[:：]", text)

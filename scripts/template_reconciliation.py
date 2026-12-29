@@ -921,8 +921,27 @@ def _bibliography_edition_holds(clauses, evidence, sources):
         r"(?:参考文献(?:著录(?:规则|格式|标准|规范)?|执行标准|格式|标准|规范)?"
         r"|文献著录(?:规则|格式|标准|规范)?|引用格式)"
     )
+    # A list number can introduce either a rule or a bibliographic record.
+    # Accept a direct, dated subject/predicate only at the start of the item.
+    # Citation type suffixes, publication details and title prose fail this
+    # shape even when the title itself contains directive words.
+    numbered_rule = re.compile(
+        r"(?:(?:本校|本院|本专业)?" + bibliography_label
+        + r"(?:(?:[:=](?:按(?:照)?)?)|(?:均|一律|统一|仍|继续)?(?:应当|必须|须|应)?"
+        r"(?:不再|不应|不得|禁止|不可|不必|无须|无需|勿|不)?"
+        r"(?:采用|使用|执行|遵照|遵循|按(?:照)?|依据|参照|符合))(?:国家标准|国标)?"
+        r"|(?:references?|bibliography)(?:shall|must)(?:follow|use))"
+        r'[《“"]?' + edition_pattern + r'[》”"]?(?:的?(?:规定|要求|著录|执行|编排|编写|著录规则))?'
+        r"(?=$|[，,。；;]|\.$)", re.I)
     def directive_kind(text):
         text = normalized(text).lstrip()
+        prefix = re.match(r"^(?:\[\s*\d+\s*\]|【\s*\d+\s*】)\s*", text)
+        if prefix:
+            # Retain the exact clause and its evidence in the outer record.
+            # Only the local classification uses the de-numbered wording.
+            text = text[prefix.end():]
+            if not numbered_rule.match(re.sub(r"\s+", "", text)):
+                return "observed_mention_only"
         if (re.match(r"^[\[【]\s*\d+\s*[\]】]", text)
                 or not re.search(r"参考文献|著录|引用格式|bibliograph|reference", text, re.I)
                 or re.match(r"^(?:示例|样例|举例|例句)\s*[:：]", text)

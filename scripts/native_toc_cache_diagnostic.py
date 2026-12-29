@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -17,6 +18,7 @@ import re
 from types import SimpleNamespace
 from unicodedata import normalize
 from zipfile import ZipFile, BadZipFile
+from zlib import error as CompressionError
 
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
@@ -99,8 +101,27 @@ def style_conflicts(doc):
     return {name: {sid: usage[sid] for sid in ids} for name, ids in groups.items() if len(ids) > 1}
 
 
-def saved_rows(doc):
-    """Observe only a complete TOC > HYPERLINK > PAGEREF. Never pair by index."""
+def _nested_links(toc):
+    need(toc["parent"] is None and toc["children"] and not toc["unsafe"]
+         and not toc["simple_fields"] and not "".join(toc["cached_text"]).strip(),
+         "unsupported_or_empty_toc_result")
+    for link in toc["children"]:
+        need(link["opcode"] == "HYPERLINK" and link["parent_result"] and not link["unsafe"]
+             and not link["simple_fields"] and len(link["children"]) == 1, "unexpected_toc_row")
+        ref = link["children"][0]
+        need(ref["opcode"] == "PAGEREF" and ref["parent_result"] and not ref["unsafe"]
+             and not ref["simple_fields"] and not ref["children"], "unexpected_pagination_field")
+        anchor = anchor_from(HYPERLINK, link)
+        need(anchor == anchor_from(PAGEREF, ref),
+             "inconsistent_or_missing_target")
+        lp = ancestor(link["begin"], "p")
+        need(lp is not None and all(ancestor(x, "p") is lp for x in
+             (link["end"], ref["begin"], ref["end"])), "cross_paragraph_row")
+        yield lp, ref, anchor, "".join(link["cached_text"]).strip(), instruction(link)
+
+
+def saved_rows(doc, *, refresh_signals=False, signal_archive=None):
+    """Keep the writer-facing default restricted to complete nested fields."""
     body = doc._element.body
     mapping = section_map(doc)
     roots, errors = collect_field_ranges(doc)
@@ -117,21 +138,13 @@ def saved_rows(doc):
     order = {node: i for i, node in enumerate(body.iter())}
     rows = []
     for toc in tocs:
-        need(toc["parent"] is None and toc["children"] and not toc["unsafe"]
-             and not toc["simple_fields"] and not "".join(toc["cached_text"]).strip(),
-             "unsupported_or_empty_toc_result")
-        for link in toc["children"]:
-            need(link["opcode"] == "HYPERLINK" and link["parent_result"] and not link["unsafe"]
-                 and not link["simple_fields"] and len(link["children"]) == 1, "unexpected_toc_row")
-            ref = link["children"][0]
-            need(ref["opcode"] == "PAGEREF" and ref["parent_result"] and not ref["unsafe"]
-                 and not ref["simple_fields"] and not ref["children"], "unexpected_pagination_field")
-            anchor = anchor_from(HYPERLINK, link)
-            need(anchor == anchor_from(PAGEREF, ref) and len(starts[anchor]) == 1,
-                 "inconsistent_or_missing_target")
-            lp = ancestor(link["begin"], "p")
-            need(lp is not None and all(ancestor(x, "p") is lp for x in
-                 (link["end"], ref["begin"], ref["end"])), "cross_paragraph_row")
+        if refresh_signals:
+            from toc_refresh_signals import signal_links
+            links = signal_links(doc, toc, archive=signal_archive)
+        else:
+            links = _nested_links(toc)
+        for lp, ref, anchor, title, code in links:
+            need(len(starts[anchor]) == 1, "inconsistent_or_missing_target")
             start = starts[anchor][0]
             target = ancestor(start, "p")
             bid = start.get(W+"id")
@@ -140,7 +153,6 @@ def saved_rows(doc):
                  and order[start] < order[ends[bid][0]]
                  and not order[toc["begin"]] < order[start] < order[toc["end"]],
                  "ambiguous_heading_bookmark")
-            title = "".join(link["cached_text"]).strip()
             token = "".join(ref["cached_text"]).strip()
             need(title and folio(token), "unresolved_saved_folio")
             names = []
@@ -154,9 +166,9 @@ def saved_rows(doc):
                          "title": title, "target": text_of(target),
                          "title_matches_target": compact(title) == compact(text_of(target)),
                          "source_section": mapping[lp]+1, "target_section": mapping[target]+1,
-                         "field_path": ["TOC","HYPERLINK","PAGEREF"],
-                         "hyperlink": instruction(link), "pageref": instruction(ref),
-                         "title_target_quoted": HYPERLINK.fullmatch(instruction(link))[1] is not None,
+                         "field_path": ["TOC","HYPERLINK" if code else "w:hyperlink","PAGEREF"],
+                         "hyperlink": code, "pageref": instruction(ref),
+                         "title_target_quoted": None if code is None else HYPERLINK.fullmatch(code)[1] is not None,
                          "cached_folio": token, "physical_page": None, "printed_footer": None})
     need(len(rows) == len({r["anchor"] for r in rows}), "duplicate_toc_target")
     nested = {node for f in flatten_fields(roots) for node in f["simple_fields"]}
@@ -305,8 +317,8 @@ def target_boundary_report(doc, saved, sections_seen, source_issue, pdf=None):
 
 
 def observe(path, expected, *, title_context=False, pdf_request=None, section_stories=False,
-            target_boundaries=False):
-    raw = Path(path).read_bytes()
+            target_boundaries=False, refresh_signals=False, _held=None):
+    raw = _held.raw if _held is not None else Path(path).read_bytes()
     need(digest(raw) == expected, "source_sha256_mismatch")
     with ZipFile(BytesIO(raw)) as z:
         names = z.namelist()
@@ -325,7 +337,13 @@ def observe(path, expected, *, title_context=False, pdf_request=None, section_st
         if section_stories:
             from section_story_diagnostic import observe_bindings
             extra["section_stories"] = observe_bindings(doc, z, settings, section_records)
-    rows, codes, controls = saved_rows(doc)
+        rows, codes, controls = saved_rows(doc, refresh_signals=refresh_signals, signal_archive=z)
+        if refresh_signals:
+            from toc_refresh_signals import saved_chapter_headers, signal_context
+            extra["signal_context"] = signal_context(doc, rows)
+            if section_stories:
+                extra["saved_chapter_headers"] = saved_chapter_headers(
+                    doc, z, extra["section_stories"], rows, extra["signal_context"])
     strict_issue = None
     try:
         strict_rows, _ = source_rows(doc, package=raw)
@@ -402,18 +420,40 @@ def difference(left, right):
 
 def compare(before, after, *, before_sha, after_sha, title_context=False, after_pdf=None,
             after_pdf_sha=None, pdf_origin=None, post_pdf_docx=None, pdf_body_y_pt=None,
-            section_stories=False, target_boundaries=False):
+            section_stories=False, target_boundaries=False, refresh_signals=False,
+            signal_control=None, signal_control_sha=None, signal_reopened=None):
     result = {"protocol": "saved_toc_cache_comparison_v1", "status": "hold", "findings": [],
               "native_verified": False, "submission_ready": False, "whole_refresh_verified": False,
               "interactive_click_verified": False, "printed_folios_verified": False}
+    stack = ExitStack()
+    expected_errors = (OSError, ValueError, KeyError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError)
+    if refresh_signals:
+        expected_errors += (AttributeError, TypeError, LookupError, OverflowError, RuntimeError,
+                            ET.LxmlError, CompressionError)
     try:
         pdf_request = None
         if any(x is not None for x in (after_pdf, after_pdf_sha, pdf_origin, post_pdf_docx, pdf_body_y_pt)):
             need(after_pdf is not None and after_pdf_sha is not None, "after_pdf_pair_required")
             pdf_request = dict(after_pdf=after_pdf, after_pdf_sha=after_pdf_sha,
                                pdf_origin=pdf_origin, post_pdf_docx=post_pdf_docx, pdf_body_y_pt=pdf_body_y_pt)
+        if signal_control is not None or signal_control_sha is not None:
+            need(refresh_signals and signal_control is not None and signal_control_sha is not None,
+                 "refresh_signal_control_pair_required")
+        need(signal_reopened is None or refresh_signals, "refresh_signals_required")
+        held = {}
+        if refresh_signals:
+            from toc_refresh_signals import capture_revisions, confirm_revisions
+            held = capture_revisions(stack, {
+                "before": (before, before_sha), "after": (after, after_sha),
+                "control": (signal_control, signal_control_sha), "reopened": (signal_reopened, after_sha),
+                "pdf": (after_pdf, after_pdf_sha), "post_pdf": (post_pdf_docx, after_sha)})
+            need({"before", "after"} <= held.keys(), "refresh_signal_pair_required")
+        if signal_control is not None:
+            result["control"] = observe(signal_control, signal_control_sha, refresh_signals=True,
+                                        section_stories=section_stories, _held=held["control"])
         result["before"] = observe(before, before_sha, title_context=title_context,
-                                   section_stories=section_stories)
+                                   section_stories=section_stories, refresh_signals=refresh_signals,
+                                   _held=held.get("before"))
         if target_boundaries and pdf_request is not None:
             need(post_pdf_docx is not None and pdf_origin in ("print","export"),
                  "target_boundary_requires_origin_and_copy")
@@ -423,8 +463,17 @@ def compare(before, after, *, before_sha, after_sha, title_context=False, after_
             except (OSError, TypeError):
                 raise ValueError("post_pdf_copy_unresolved") from None
         result["after"] = observe(after, after_sha, title_context=title_context, pdf_request=pdf_request,
-                                  section_stories=section_stories, target_boundaries=target_boundaries)
+                                  section_stories=section_stories, target_boundaries=target_boundaries,
+                                  refresh_signals=refresh_signals, _held=held.get("after"))
         result["comparison"] = difference(result["before"], result["after"])
+        if refresh_signals:
+            from toc_refresh_signals import compare_signals
+            signals = compare_signals(result["before"], result["after"], result.get("control"))
+            for side in ("before", "after", "control"):
+                if side in result:
+                    result[side]["signal_context"].pop("_bookmark_keys", None)
+            signals["reopened_copy_sha256"] = after_sha if signal_reopened is not None else None
+            signals["reopen_action_verified"] = False
         if section_stories:
             from section_story_diagnostic import compare_bindings
             result["comparison"]["section_stories"] = compare_bindings(
@@ -432,9 +481,21 @@ def compare(before, after, *, before_sha, after_sha, title_context=False, after_
         if title_context:
             result["comparison"]["literal_title_counts"] = {
                 side: len(result[side]["literal_directory_titles"]) for side in ("before", "after")}
+        if refresh_signals:
+            confirm_revisions(held)
+            result["comparison"]["refresh_signals"] = signals
         result["status"] = "diagnostic_only"
-    except (OSError, ValueError, KeyError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError) as exc:
-        result["findings"].append(str(exc))
+    except expected_errors as exc:
+        if refresh_signals:
+            code = str(exc)
+            result["findings"].append(code if re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code)
+                                      else "refresh_signal_scope_unresolved")
+            for key in ("before","after","control","comparison"):
+                result.pop(key, None)
+        else:
+            result["findings"].append(str(exc))
+    finally:
+        stack.close()
     return result
 
 
@@ -570,6 +631,12 @@ def main():
     parser.add_argument("--after-sha256", required=True)
     parser.add_argument("--standalone-targets-only", action="store_true",
                         help="Inventory standalone local field targets, independently of TOC row shape")
+    parser.add_argument("--refresh-signals", action="store_true",
+                        help="Compare saved titles and folios separately across exact local field/link shapes")
+    parser.add_argument("--signal-control", type=Path, help="Separate, unedited control for --refresh-signals")
+    parser.add_argument("--signal-reopened", type=Path,
+                        help="Separate post-reopen DOCX. Its bytes must match AFTER exactly.")
+    parser.add_argument("--signal-control-sha256", help="Required SHA-256 of the optional control")
     parser.add_argument("--target-boundaries", action="store_true",
                         help="Compare the AFTER target's source position with independently observed "
                              "pages and footers. With a PDF, provide its origin and a separate post-print copy.")
@@ -588,7 +655,8 @@ def main():
                              "Requires an origin and a separate identical post-PDF download.")
     args = parser.parse_args()
     if args.standalone_targets_only:
-        if any(x for x in (args.target_boundaries, args.section_stories, args.title_context,
+        if any(x for x in (args.refresh_signals, args.signal_reopened, args.signal_control, args.signal_control_sha256,
+                           args.target_boundaries, args.section_stories, args.title_context,
                            args.after_pdf, args.after_pdf_sha256, args.pdf_origin, args.post_pdf_docx, args.pdf_body_y_pt)):
             parser.error("--standalone-targets-only is a separate read-only scope")
         result = compare_standalone_targets(args.before, args.after, before_sha=args.before_sha256,
@@ -599,7 +667,9 @@ def main():
                      title_context=args.title_context, after_pdf=args.after_pdf,
                      after_pdf_sha=args.after_pdf_sha256, pdf_origin=args.pdf_origin,
                      post_pdf_docx=args.post_pdf_docx, pdf_body_y_pt=args.pdf_body_y_pt,
-                     section_stories=args.section_stories, target_boundaries=args.target_boundaries)
+                     section_stories=args.section_stories, target_boundaries=args.target_boundaries,
+                     refresh_signals=args.refresh_signals, signal_control=args.signal_control,
+                     signal_control_sha=args.signal_control_sha256, signal_reopened=args.signal_reopened)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 2 if result["status"] == "hold" else 0
 

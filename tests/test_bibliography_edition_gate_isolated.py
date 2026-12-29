@@ -113,4 +113,138 @@ class EditionBoundaryTests(unittest.TestCase):
  def test_competing_written_editions_hold(self):
   w,q,c,r=self.run_case(['参考文献采用 GB/T 7714-2015。','参考文献著录按 GB/T 7714-2025 执行。'],'参考文献示例')
   self.held(w,q,r);self.assertEqual(len(q),2);self.assertEqual(r['bibliography_standard_edition'][0]['other_written_different_years'],['2025'])
+ def test_numbered_written_directives_retain_exact_conflict_provenance(self):
+  external={'edition':'GB/T 7714-2025','effective_date':'2026-07-01','school_adoption':None}
+  for written in ('【1】参考文献著录应遵照 GB/T 7714-2015 规定。',
+                  '[1] 参考文献著录应遵照 GB/T 7714-2015 规定。',
+                  '［ １２ ］参考文献著录格式：按国标《ＧＢ／Ｔ ７７１４—２０１５》。',
+                  '【 3 】引用格式按 GB/T 7714-2015 规定。',
+                  '[ 7 ] 本校参考文献统一采用 GB/T 7714-2015。',
+                  '[8] 参考文献必须使用 GB/T 7714-2015。',
+                  '[ 9 ] References shall follow GB/T 7714-2015.',
+                  '[10] 参考文献应采用 GB/T 7714-2015，文献类型示例见 [M]。'):
+   with self.subTest(written=written):
+    w,q,_,r=self.run_case(written,'参考文献示例',external)
+    self.held(w,q,r)
+    self.assertEqual(len(q),1)
+    self.assertEqual(q[0]['source_text'],written)
+    self.assertEqual(q[0]['evidence_ids'],['E-W0'])
+    self.assertEqual(q[0]['source_type'],'bibliography_standard_edition_confirmation')
+    obs,=r['bibliography_standard_edition']
+    self.assertEqual(obs['written']['classification'],'explicit_directive')
+    self.assertEqual(obs['written']['edition_years'],['2015'])
+    self.assertEqual(obs['reported_external_different_years'],['2025'])
+    self.assertIsNone(obs['school_adoption'])
+
+ def test_numbered_examples_with_real_directive_words_never_become_authority(self):
+  external={'edition':'GB/T 7714-2025'}
+  for written in ('【1】作者. 参考文献采用 GB/T 7714-2015 的研究[J]. 北京, 2019.',
+                  '[1]作者.参考文献应遵照 GB/T 7714-2015 的探讨',
+                  '[1] 参考文献著录按 GB/T 7714-2015[S].',
+                  '【2】参考文献采用 GB/T 7714-2015[S/OL].',
+                  '[3] 参考文献应采用 GB/T 7714-2015［EB/OL］.',
+                  '[4] 参考文献示例：采用 GB/T 7714-2015。',
+                  '[5] 示例：参考文献采用 GB/T 7714-2015。',
+                  '[6] 参考文献著录采用 GB/T 7714-2015 的研究',
+                  '[7] References shall follow GB/T 7714-2015[J/OL].',
+                  '[8] 参考文献著录采用 GB/T 7714-2015. 北京: 示例出版社, 2018.',
+                  '【9】相关研究采用参考文献标准 GB/T 7714-2015。'):
+   with self.subTest(written=written):
+    w,q,_,r=self.run_case(written,'参考文献示例',external)
+    self.allowed(w,q,r)
+    self.assertEqual(r['bibliography_standard_edition'],[])
+    w,q,_,r=self.run_case('参考文献采用 GB/T 7714-2025。',written,external)
+    self.allowed(w,q,r)
+    mention,=r['bibliography_standard_edition'][0]['template_mentions']
+    self.assertEqual(mention['classification'],'observed_mention_only')
+
+ def test_numbered_negative_and_competing_rules_stay_pending(self):
+  negative='【1】参考文献不得采用 GB/T 7714-2015。'
+  w,q,_,r=self.run_case(negative,'正文')
+  self.held(w,q,r)
+  self.assertEqual(r['bibliography_standard_edition'][0]['written']['classification'],'negative_directive')
+  w,q,_,r=self.run_case('参考文献采用 GB/T 7714-2015。',negative)
+  self.held(w,q,r)
+  self.assertEqual(r['bibliography_standard_edition'][0]['negative_template_matching_years'],['2015'])
+  w,q,_,r=self.run_case(['【1】参考文献采用 GB/T 7714-2015。','[2] 参考文献采用 GB/T 7714-2025。'],'示例')
+  self.held(w,q,r)
+  self.assertEqual([x['clause_id'] for x in q],['SYN-W0','SYN-W1'])
+
+ def test_numbered_template_only_rule_conflicts_without_inventing_written_evidence(self):
+  w,q,_,r=self.run_case('正文使用宋体。','【1】参考文献采用 GB/T 7714-2015。',{'edition':'GB/T 7714-2025'})
+  self.assertEqual(w['status'],'needs_clarification')
+  self.assertEqual(q,[])
+  blocker,=w['blocking_errors']
+  self.assertEqual(blocker['type'],'template_external_bibliography_edition_confirmation_required')
+  self.assertFalse(blocker['draft_release_allowed'])
+  self.assertEqual(blocker['template_evidence_ids'],['TE1'])
+  self.assertIsNone(r['bibliography_standard_edition'][0]['written'])
+
+ def test_numbered_equivalent_editions_do_not_switch_the_selected_style(self):
+  for external in (None,{'edition':'GB/T 7714-2015'}):
+   with self.subTest(external=external):
+    w,q,_,r=self.run_case('[1] 参考文献采用 GB/T 7714-2015。','【2】参考文献采用 GB/T 7714-2015。',external)
+    self.allowed(w,q,r)
+    self.assertEqual(w['bibliography'],{'csl_file':'keep-existing.csl'})
+    obs,=r['bibliography_standard_edition']
+    self.assertEqual(obs['status'],'school_written_edition_preserved')
+    self.assertIsNone(obs['school_adoption'])
+
+ def test_numbered_reconciliation_is_not_render_authority(self):
+  from docx import Document
+  from tempfile import TemporaryDirectory
+  from article_number_projection import school_authority
+  with TemporaryDirectory() as tmp:
+   path=Path(tmp)/'written.docx'
+   cfg=Path(tmp)/'overlay.yml'
+   cfg.write_text('bibliography:\n  article_number_edition: GB/T 7714-2025\n')
+   for rule in ('【1】参考文献采用 GB/T 7714-2025。','[1] 参考文献采用 GB/T 7714-2015。'):
+    with self.subTest(rule=rule):
+     doc=Document()
+     doc.add_paragraph(rule)
+     doc.save(path)
+     with self.assertRaisesRegex(ValueError,'school bibliography edition'):
+      school_authority(cfg,path)
+
+ def test_numbered_docx_clause_and_template_bind_independent_evidence(self):
+  import json,subprocess
+  from docx import Document
+  from tempfile import TemporaryDirectory
+  engine=Path(__file__).resolve().parents[1]/'scripts'/'requirements_engine.py'
+  rule='参考文献著录应遵照 GB/T 7714-2015 规定。'
+  for prefix in ('【1】','[1] '):
+   with self.subTest(prefix=prefix), TemporaryDirectory() as td:
+    location=Path(td)
+    written=location/'written.docx'
+    template=location/'template.docx'
+    out=location/'review'
+    doc=Document()
+    p=doc.add_paragraph()
+    p.add_run(prefix)
+    p.add_run(rule)
+    doc.save(written)
+    other=Document()
+    other.add_paragraph('参考文献著录应采用 GB/T 7714-2025。')
+    other.save(template)
+    before=(written.read_bytes(),template.read_bytes())
+    process=subprocess.run([sys.executable,'-B',str(engine),str(written),'--out',str(out),
+                            '--official-template-evidence-docx',str(template)],
+                           cwd=td,capture_output=True,text=True,timeout=120)
+    self.assertEqual(process.returncode,0,process.stderr)
+    self.assertEqual(before,(written.read_bytes(),template.read_bytes()))
+    def read(name):return json.loads((out/(name+'.json')).read_bytes())
+    clause,=read('requirement-clauses')
+    self.assertEqual(clause['source_evidence_text'],prefix+rule)
+    edition,=read('template-reconciliation')['bibliography_standard_edition']
+    self.assertEqual(edition['status'],'manual_confirmation_required')
+    self.assertIsNone(edition['school_adoption'])
+    self.assertEqual(edition['explicit_template_different_years'],['2025'])
+    question,=[q for q in read('questions') if q.get('source_type')=='bibliography_standard_edition_confirmation']
+    self.assertEqual(question['clause_id'],clause['id'])
+    self.assertEqual(question['source_text'],clause['source_span']['text'])
+    self.assertEqual(question['evidence_ids'],[clause['source_span']['evidence_id']])
+    self.assertEqual(question['template_evidence_ids'],[item['id'] for item in edition['template_mentions']])
+    self.assertIn('bibliography_standard_edition_confirmation_required',
+                  [v['type'] for v in read('format-spec')['blocking_errors']])
+
 if __name__=='__main__': unittest.main(verbosity=2)

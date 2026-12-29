@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,26 @@ DEPENDENCIES = {'lxml': '6.1.0', 'python-docx': '1.2.0', 'PyMuPDF': '1.27.2.3',
                 'Pillow': '12.3.0', 'pypdf': '6.6.2', 'PyYAML': '6.0.3'}
 TOOLS = {'bash': ['--version'], 'pandoc': ['--version'], 'soffice': ['--version'], 'pdftoppm': ['-v'], 'pdftotext': ['-v']}
 CAPABILITIES = {'docx', 'tex', 'article_bibtex', 'article_xdata', 'legacy_doc', 'equation_geometry', 'full_render', 'wps', 'independent_review', 'word_release'}
+
+BIBER_XDATA_OPTIONS = ('--tool', '--noconf', '--validate-datamodel', '--dieonwarning',
+                       '--output-resolve-xdata', '--output-format=biblatexml')
+
+
+def biber_xdata_version(executable: str) -> str | None:
+    """Check the actual resolver flags without opening a bibliography or writing output."""
+    try:
+        result = subprocess.run([executable, *BIBER_XDATA_OPTIONS, '--version'],
+                                capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    if result.returncode or result.stderr.strip():
+        return None
+    banner = result.stdout.strip()
+    match = re.fullmatch(r'biber version: ([0-9]{1,4})\.([0-9]{1,4})(?:\.[0-9]{1,4})?', banner, re.I | re.ASCII)
+    # 2.23 introduced --dieonwarning. A wrapper may ignore flags when printing --version.
+    if not match or tuple(map(int, match.groups())) < (2, 23):
+        return None
+    return banner
 
 
 def probe_capabilities(root: Path, requested: list[str]) -> dict:
@@ -46,12 +67,18 @@ def probe_capabilities(root: Path, requested: list[str]) -> dict:
     for name, flags in probes.items():
         executable = shutil.which(name)
         info = {'path': executable, 'version': None}
+        if name == 'biber':
+            info['xdata_options_verified'] = False
         if executable:
             try:
                 result = subprocess.run([executable, *flags], capture_output=True, text=True, timeout=10, check=False)
                 info['version'] = (result.stdout or result.stderr).strip().splitlines()[0] if (result.stdout or result.stderr).strip() else None
                 info['version_probe_returncode'] = result.returncode
-            except (OSError, subprocess.TimeoutExpired) as exc:
+                if name == 'biber' and result.returncode == 0:
+                    verified = biber_xdata_version(executable)
+                    info['xdata_options_verified'] = (verified is not None and result.stdout.strip() == verified
+                                                      and not result.stderr.strip())
+            except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
                 info['version_probe_error'] = str(exc)
         tools[name] = info
     capabilities = {}
@@ -65,6 +92,8 @@ def probe_capabilities(root: Path, requested: list[str]) -> dict:
         for engine in engines:
             if tools.get(engine, {}).get('version_probe_returncode') != 0:
                 absent.append(engine)
+            elif engine == 'biber' and not tools[engine]['xdata_options_verified']:
+                absent.append('biber --dieonwarning')
         for item in ('resources/article-identifiers.bst', 'scripts/article_number_projection.py',
                      'csl/china-national-standard-gb-t-7714-2025-numeric.csl'):
             if not (root / item).is_file():

@@ -70,7 +70,58 @@ def _parse(instruction):
     raise ValueError('unsupported/dynamic field opcode: '+op)
 
 
-def inspect_references(doc):
+def _header_style_reference(doc, part, root, instruction):
+    """A style operand is not a bookmark. Only prove the narrow header form.
+
+    Used solely by automatic anchor separation, where header parts, existing
+    bookmark ranges and source text must all remain byte-exact. A STYLEREF
+    still consumes text and must not authorize an edit to that text.
+    """
+    from docx.opc.constants import CONTENT_TYPE, RELATIONSHIP_TYPE
+    from saved_docx_guard import (
+        check_literal_defaults, check_literal_paragraph, check_literal_style, check_literal_xml,
+    )
+    from word_web_header_candidate import dynamic_partition
+    if (not re.fullmatch(r'/word/header[1-9][0-9]*\.xml', str(part.partname))
+            or part.content_type != CONTENT_TYPE.WML_HEADER
+            or root.tag != W+'hdr' or len(root) != 1 or root[0].tag != W+'p'
+            or len(list(root.iter(W+'instrText'))) != 1
+            or len(list(root.iter(W+'fldChar'))) != 3
+            or any(True for _ in root.iter(W+'fldSimple', W+'bookmarkStart', W+'bookmarkEnd'))
+            or not any(rel.reltype == RELATIONSHIP_TYPE.HEADER and not rel.is_external
+                       and rel.target_part is part for rel in doc.part.rels.values())):
+        raise ValueError('unproved style reference header')
+    # CT_R.text concatenates child text. Check raw XML character data on the
+    # plain lxml tree returned by dynamic_partition instead.
+    header, code, selected, _, runs = dynamic_partition(part.blob, doc.styles)
+    p = header[0]
+    if (code != instruction or not ''.join(r.find(W+'t').text or '' for r in runs).strip()
+            or len(list(root.iter(W+'t'))) != len(runs)
+            or (p.find(W+'pPr') is not None and p[0].tag != W+'pPr')
+            or len(p.findall(W+'r')) != len(list(root.iter(W+'r')))):
+        raise ValueError('unproved style reference header')
+    # A mixed instruction, a property masquerading as content or a control
+    # carrying its own field data has no literal-only proof.
+    space = '{http://www.w3.org/XML/1998/namespace}space'
+    for r in p.findall(W+'r'):
+        if (len(r) not in (1,2) or (len(r) == 2 and r[0].tag != W+'rPr')
+                or len(r[-1]) or (r.text or '').strip() or any((item.tail or '').strip() for item in r)):
+            raise ValueError('unproved style reference header')
+        token = r[-1]
+        if token.tag == W+'fldChar':
+            if set(token.attrib) != {W+'fldCharType'} or (token.text or '').strip():
+                raise ValueError('unproved style reference header')
+        elif (token.tag not in (W+'instrText', W+'t') or set(token.attrib) - {space}
+              or token.get(space, 'default') not in ('default', 'preserve')):
+            raise ValueError('unproved style reference header')
+    styles = {s.style_id:s for s in doc.styles}
+    check_literal_xml(header)
+    check_literal_defaults(doc.styles.element, styles)
+    check_literal_style(selected, 'paragraph', styles)
+    check_literal_paragraph(p, styles)
+
+
+def inspect_references(doc, *, toc_anchor_preflight=False):
     records = []; bookmarks = []; findings = []
     parts = {str(p.partname):p for p in doc.part.package.parts}
     for name, root in roots(doc):
@@ -116,7 +167,14 @@ def inspect_references(doc):
                         findings.append(name+': unmatched field end'); continue
                     f = stack.pop()
                     try:
-                        instruction = ''.join(f['instruction']); op,target = _parse(instruction)
+                        instruction = ''.join(f['instruction'])
+                        if (toc_anchor_preflight is True and not stack and not f['in_toc']
+                                and re.fullmatch(r'[ \t]*STYLEREF[ \t]+[1-9][ \t]*',
+                                                 instruction, re.ASCII | re.I)):
+                            _header_style_reference(doc, parts[name], root, instruction)
+                            op, target = 'STYLEREF', None
+                        else:
+                            op, target = _parse(instruction)
                         tags = f['selection_tags'] | _selection_tags(n)
                         if not f['separate'] or f['cross_branch'] or _branches(n) != f['branches'] or f['cross_story'] or _story(n)!=f['story']:
                             raise ValueError('incomplete/cross-branch/cross-story field')
@@ -130,6 +188,7 @@ def inspect_references(doc):
                                         'owner':_path(_owner(f['begin'])),'in_toc_result':f['in_toc'],
                                         'instruction':instruction,'display_selection_unresolved':selection_unresolved,
                                         'consumer_class':'non_text_page' if op in {'PAGE','NUMPAGES','SECTION','SECTIONPAGES'} else
+                                        'style_text_copy' if op == 'STYLEREF' else
                                         'text_copy' if op in {'REF','NOTEREF'} else 'navigation' if target else 'toc_selection'})
                     except ValueError as exc:
                         findings.append(name+': '+str(exc))

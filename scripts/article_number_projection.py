@@ -72,7 +72,8 @@ def conversion_failure_reason(stderr):
         "inline article identifier needs a separate verified projection",
         "cross-reference inheritance unsupported", "conflicting bibliography sources",
         "verified 2025 numeric CSL required", "conflicting 2025 numeric CSL",
-        "XDATA requires Biber", "XDATA requires the BibLaTeX reader",
+        "XDATA requires Biber", "XDATA requires Biber with --dieonwarning",
+        "XDATA requires the BibLaTeX reader",
         "XDATA parent unresolved", "XDATA requires one EID-only parent",
         "XDATA conflicting explicit article identifier", "XDATA unexpected native BibTeX warning",
         "XDATA Biber datamodel or resolution error", "XDATA Biber did not verify inheritance",
@@ -254,6 +255,7 @@ def run_tool(command, cwd, *, env=None):
 def resolve_xdata(native, directory, log, reader):
     """A single EID-only parent, no guessing when child and parent disagree."""
     from lxml import etree
+    from skill_runtime import BIBER_XDATA_OPTIONS, biber_xdata_version
 
     def check(test, reason):
         require(test, "XDATA " + reason)
@@ -281,9 +283,10 @@ def resolve_xdata(native, directory, log, reader):
     check(sorted(warnings) == sorted(expected), "unexpected native BibTeX warning")
     biber = shutil.which("biber")
     check(biber, "requires Biber")
+    version = biber_xdata_version(biber)
+    check(version, "requires Biber with --dieonwarning")
     try:
-        native_log = run_tool([biber, "--tool", "--noconf", "--validate-datamodel", "--dieonwarning",
-                               "--output-resolve-xdata", "--output-format=biblatexml",
+        native_log = run_tool([biber, *BIBER_XDATA_OPTIONS,
                                "--output-file=resolved.xml", "source.bib"], directory)
     except ValueError as exc:
         raise ValueError("XDATA Biber datamodel or resolution error") from exc
@@ -304,7 +307,10 @@ def resolve_xdata(native, directory, log, reader):
         native[key]["inherited_eid"] = eid
     for parent in parents:
         del native[parent]
-    return {"version": run_tool([biber, "--version"], directory).splitlines()[0],
+    # Retain the post-resolution version check and reject tool changes.
+    check(run_tool([biber, "--version"], directory).splitlines() == [version],
+          "requires Biber with --dieonwarning")
+    return {"version": version,
             "resolved_xml_sha256": sha256_bytes(raw), "bindings": bindings}
 
 

@@ -85,7 +85,7 @@ def complete_scope(source,expected):
          'preventive_source_unresolved')
     raw=source.read_bytes();need(digest(raw)==expected,'preventive_source_sha_mismatch')
     side=load_side(source,expected,[],structural_toc_targets=True)
-    inventory=inspect_references(side['doc'])
+    inventory=inspect_references(side['doc'],toc_anchor_preflight=True)
     need(inventory['valid'] is True and not inventory['findings'],'preventive_reference_inventory_unresolved')
     rows=side['rows'];toc_names=[name for name,target in rows]
     folded={name.casefold():name for name in toc_names}
@@ -153,6 +153,8 @@ def complete_scope(source,expected):
         literal_refs=exact_main_ref_bindings(side,inventory)
         all_standalone=list(side['refs'])+literal_refs
     side['preventive_refs']=all_standalone
+    side['style_reference_headers']=sorted(r['part'] for r in inventory['references']
+                                           if r['kind']=='STYLEREF')
     targets=dict(side['rows'])
     occupied_names={b['name'].casefold() for b in inventory['bookmarks']}
     occupied_names.update(r['target'].casefold() for r in inventory['references'] if isinstance(r['target'],str))
@@ -180,7 +182,8 @@ def inventory_shared_targets(source,expected_sha256):
         result.update(status='shared_targets_found' if changes else 'not_applicable_no_shared_targets',
                       source_sha256=expected_sha256,source_bytes=len(raw),write_scope=side['mode'],
                       standalone_count=len(side['preventive_refs']),shared_targets=changes,
-                      complete_reference_inventory=True,changed_package_members=[])
+                      complete_reference_inventory=True,changed_package_members=[],
+                      style_reference_headers=side['style_reference_headers'])
     except (ValueError,KeyError,TypeError,IndexError,AttributeError,OSError,RuntimeError,BadZipFile,
             E.XMLSyntaxError,E.XPathError) as exc:
         result['findings']=[safe_error(exc)]
@@ -268,7 +271,8 @@ def prepare_separated_candidate(source,destination,expected_sha256):
         before,inventory,changes,raw=complete_scope(source,expected_sha256)
         if not changes:
             answer.update(status='not_applicable_no_shared_targets',source_sha256=expected_sha256,
-                          shared_targets=[],standalone_count=len(before['preventive_refs']),complete_reference_inventory=True)
+                          shared_targets=[],standalone_count=len(before['preventive_refs']),complete_reference_inventory=True,
+                          style_reference_headers=before['style_reference_headers'])
             return answer
         name_map={r['old_anchor']:r['new_toc_anchor'] for r in changes}
         rows=[dict(old_anchor=new,new_toc_anchor=old,after_paragraph_xpath=r['target_paragraph_xpath'],
@@ -309,6 +313,17 @@ def prepare_separated_candidate(source,destination,expected_sha256):
         need(set(after['starts'])==set(before['starts'])|set(name_map.values()) and
              all(after['starts'][k].get(W+'id')==before['starts'][k].get(W+'id') for k in before['starts']),
              'preventive_existing_anchors_changed')
+        # The recovery helper adds an old name next to an existing TOC name.
+        # Prevention adds a new TOC name next to the original independent one.
+        # Read each new ID from the serialized file and verify both directions
+        # before publishing a receipt in the same orientation as shared_targets.
+        added_pairs=[dict(old_anchor=r['old_anchor'],new_toc_anchor=r['new_toc_anchor'],
+                          new_id=after['starts'][r['new_toc_anchor']].get(W+'id'),
+                          paragraph_text_sha256=r['paragraph_text_sha256']) for r in changes]
+        need(Counter((r['old_anchor'],r['new_toc_anchor'],r['new_id'],r['paragraph_text_sha256'])
+                     for r in added_pairs) ==
+             Counter((r['new_toc_anchor'],r['old_anchor'],r['new_id'],r['paragraph_text_sha256'])
+                     for r in added),'preventive_added_anchor_mismatch')
         # Byte-exact inverse and complete inventory prove cached folios and
         # all other field instructions are kept. Verify every actual new
         # name has exactly two TOC consumers and no independent consumers.
@@ -325,9 +340,10 @@ def prepare_separated_candidate(source,destination,expected_sha256):
         answer.update(status='candidate_requires_native_review',source_sha256=expected_sha256,
                       candidate_sha256=digest(candidate_bytes),candidate_bytes=len(candidate_bytes),
                       candidate_crc32=f'{zlib.crc32(candidate_bytes):08x}',write_scope=before['mode'],
-                      shared_targets=changes,standalone_count=len(before['preventive_refs']),bookmark_pairs_added=added,
+                      shared_targets=changes,standalone_count=len(before['preventive_refs']),bookmark_pairs_added=added_pairs,
                       toc_instruction_nodes_changed=len(patches),exact_inverse_xml=True,changed_package_members=[DOC],
                       complete_reference_inventory=True,remaining_shared_targets=[],
+                      style_reference_headers=before['style_reference_headers'],
                       required_followups=['open exact new candidate in required private native editor',
                          'check saved and reopened ordinary reference jumps and printed folios',
                          'actually execute whole-table refresh and close/reopen same object, re-check links and same-version PDF',

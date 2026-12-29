@@ -37,6 +37,87 @@ def bib(key, fields):
             "}, journal={Fixture Journal}, year={2025}, volume={15}, " + fields + "}\n")
 
 
+class XdataCapabilityTests(unittest.TestCase):
+    """The inherited journal-identifier path needs a stricter CLI than --version."""
+
+    @staticmethod
+    def probe(*, request="article_xdata", banner="biber version: 2.24", strict=None):
+        from unittest.mock import patch
+        from skill_runtime import probe_capabilities
+        commands = []
+
+        def run(command, **options):
+            commands.append(command)
+            if "--tool" in command:
+                if isinstance(strict, Exception):
+                    raise strict
+                if strict is not None:
+                    return subprocess.CompletedProcess(command, *strict)
+            return subprocess.CompletedProcess(command, 0, banner + "\n", "")
+
+        with patch("skill_runtime.shutil.which", side_effect=lambda exe: exe), \
+                patch("skill_runtime.subprocess.run", side_effect=run):
+            return probe_capabilities(ROOT, [request]), commands
+
+    def test_xdata_probe_requires_the_resolver_options_without_reading_a_database(self):
+        for release in ("2.23", "2.24", "2.24.1"):
+            with self.subTest(release=release):
+                report, commands = self.probe(banner="biber version: " + release)
+                self.assertEqual(report["status"], "ready")
+                self.assertTrue(report["tools"]["biber"]["xdata_options_verified"])
+                self.assertIn(["biber", "--tool", "--noconf", "--validate-datamodel", "--dieonwarning",
+                               "--output-resolve-xdata", "--output-format=biblatexml", "--version"], commands)
+
+    def test_xdata_probe_rejects_missing_warning_support_and_ambiguous_results(self):
+        for banner, strict in (
+                ("biber version: 2.20", (2, "", "Unknown option: dieonwarning\n")),
+                ("biber version: 2.20", None),
+                ("biber version: 2.24", (1, "biber version: 2.24\n", "")),
+                ("biber version: 2.24", (0, "biber version: 2.24\n", "unknown option")),
+                ("biber version: 2.24", (0, "biber version: 2.24\nunexpected", "")),
+                ("biber version: 2.24", (0, "biber version: 2.23\n", "")),
+                ("biber version: 2.24\nwarning", (0, "biber version: 2.24\n", "")),
+                ("biber version: 2.24", (0, "", "")),
+                ("biber version: 2.24", subprocess.TimeoutExpired("biber", 10)),
+                ("biber version: 2.24", OSError("unavailable")),
+                ("biber version: 2.24", UnicodeError("invalid response")),
+                ("", None), ("not a version", None)):
+            with self.subTest(banner=banner, strict=str(strict)):
+                report, _ = self.probe(banner=banner, strict=strict)
+                self.assertEqual(report["status"], "blocked")
+                self.assertFalse(report["tools"]["biber"]["xdata_options_verified"])
+                self.assertIn("biber --dieonwarning", report["capabilities"]["article_xdata"]["missing"])
+                for route in ("article_bibtex", "tex", "docx"):
+                    self.assertEqual(report["capabilities"][route]["status"], "available")
+
+    def test_ordinary_routes_do_not_probe_biber(self):
+        for route in ("docx", "tex", "article_bibtex"):
+            with self.subTest(route=route):
+                report, commands = self.probe(request=route)
+                self.assertEqual(report["status"], "ready")
+                self.assertNotIn("biber", report["tools"])
+                self.assertFalse(any(c[0] == "biber" for c in commands))
+                self.assertEqual(report["capabilities"]["article_xdata"]["status"], "not_requested")
+
+    def test_incompatible_biber_fails_before_reading_xdata_and_exposes_only_a_fixed_reason(self):
+        from unittest.mock import patch
+        from article_number_projection import conversion_failure_reason, resolve_xdata
+        row = dict(id="a", type="article", xdata="b", eid="", articleno="", **{"article-number": ""})
+        base = dict(id="b", type="", xdata="", eid="e0012")
+        warning = 'Warning--entry type for "b" isn\'t style-file defined'
+        reason = "XDATA requires Biber with --dieonwarning"
+        result = subprocess.CompletedProcess(["biber"], 2, "", "unknown option /private/sample.bib")
+        with patch("article_number_projection.shutil.which", return_value="biber"), \
+                patch("subprocess.run", return_value=result) as call, \
+                self.assertRaisesRegex(ValueError, reason):
+            resolve_xdata({"a": row, "b": base}, ROOT, warning, "biblatex")
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.args[0][-1], "--version")
+        self.assertIn(reason, conversion_failure_reason("article-number projection on hold: " + reason))
+        self.assertEqual(conversion_failure_reason("article-number projection on hold: " + reason +
+                                                   " /private/sample.bib"), "LaTeX to DOCX conversion failed")
+
+
 @unittest.skipUnless(shutil.which("pandoc"), "requires Pandoc")
 class ArticleNumberConversionTests(unittest.TestCase):
     def setUp(self):

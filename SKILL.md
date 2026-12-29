@@ -219,6 +219,17 @@ export is not automatically evidence for the formal dual-native gate below.
 For native TOC updates, separate page-only refresh from full-table rebuild; use
 the read-only paired check in [TOC refresh boundaries](docs/toc-style-refresh-boundary.md)
 before reusing native exports. Do not infer footer pages or delete a nearby title.
+For an anonymous heading edit and page break, preserve the untouched control,
+edited pre-command download, saved result and independent reopened copy.
+Verify the edited body and old TOC before activating the command. A saved
+indicator can precede the actual download revision. Use the
+[saved refresh signals](docs/word-web-post-native-cache-candidates.md#separate-saved-title-changes-from-folio-changes)
+option when a save converts local links or a rebuild changes bookmark names.
+If the editor offers only one update command, leave unobserved modes open.
+For section-local chapter headers, combine `--refresh-signals` with
+`--section-stories` and inspect each `saved_chapter_headers` result. Record
+a cache matching another chapter even if the export is correct. Keep live
+display, reopened display, print and export results separate.
 
 When comparing an automatic TOC number with a separate ordinary bookmark,
 use the [paired link diagnostic](docs/word-web-post-native-cache-candidates.md#j-compare-ordinary-numeral-links-and-a-native-automatic-directory).

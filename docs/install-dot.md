@@ -46,8 +46,12 @@ For the optional 2025 journal-identifier workflow, use `--request tex`
 for external CSL JSON. Use `--request article_bibtex` for BibTeX databases
 and `--request article_xdata` for the bounded BibLaTeX inheritance case.
 The latter two requests check native BibTeX. The inheritance request also
-checks Biber. The tested diagnostic used BibTeX 0.99d and Biber 2.24.
-Other conversions do not depend on these optional executables.
+checks the actual resolution flags with `--version` and requires a matching
+stable Biber banner (2.23 or later). A successful plain version query on
+2.20 cannot establish support for `--dieonwarning`. The tested diagnostic
+used BibTeX 0.99d and Biber 2.24. Only the actual conversion validates the
+database, inherited values and warnings. Other conversions do not depend on
+these optional executables. Keep the school edition unchanged.
 
 ## Recover an existing startup checkpoint
 

@@ -135,6 +135,81 @@ def check_style_defaults(root, styles):
                 check_visibility(style.element, styles)
 
 
+# The controls below are opt-in. A positive result permits literal comparisons,
+# never an inference about native layout, visibility in an editor, or release.
+def check_literal_xml(root):
+    """Use actual XML character data, not python-docx's CT_R/CT_P.text."""
+    from lxml import etree
+    unbound = etree.XPath(
+        "descendant-or-self::*/text()[normalize-space() and "
+        "not(parent::w:t or parent::w:instrText)]", namespaces=N, smart_strings=False)
+    need(not unbound(root) and not (root.tail or "").strip(), "literal_xml_unbound_text")
+
+
+def check_literal_properties(root):
+    """Formatting cannot carry a second command, result, object or selector."""
+    from mapped_text_source import has_binding
+    from toc_refresh import BLOCKED
+    content = {Q(k) for k in (
+        "t", "r", "p", "instrText", "fldChar", "fldSimple", "hyperlink", "br",
+        "pict", "sym", "drawing", "object", "sectPr", "numPr", "sdt",
+        "txbxContent", "bookmarkStart", "bookmarkEnd", "delInstrText", "fldData")}
+    need(not has_binding(root) and not any(n.tag in content or n.tag in BLOCKED
+         or not isinstance(n.tag, str) for n in root.iter()), "literal_properties_unresolved")
+
+
+def check_literal_style(sid, kind, styles):
+    """A missing basedOn must not be silently interpreted as a terminal style."""
+    reason = "literal_style_unresolved"
+    visited = set()
+    while True:
+        need(sid and sid in styles and sid not in visited, reason)
+        visited.add(sid)
+        style = styles[sid].element
+        need(style.get(Q("type")) == kind and len(style.findall(Q("name"))) == 1, reason)
+        name = style.find(Q("name"))
+        need(set(name.attrib) == {Q("val")} and name.get(Q("val")) and not len(name), reason)
+        check_literal_xml(style)
+        for tag in ("pPr", "rPr"):
+            props = style.findall(Q(tag))
+            need(len(props) <= 1, reason)
+            if props:
+                check_literal_properties(props[0])
+        parents = style.findall(Q("basedOn"))
+        if not parents:
+            return
+        need(len(parents) == 1 and set(parents[0].attrib) == {Q("val")} and not len(parents[0]), reason)
+        sid = parents[0].get(Q("val"))
+
+
+def check_literal_paragraph(p, styles):
+    """Prove property ownership and explicit style references in a saved field."""
+    reason = "literal_paragraph_unresolved"
+    check_literal_xml(p)
+    need(p.tag == Q("p") and len(p.findall(Q("pPr"))) <= 1
+         and (p.find(Q("pPr")) is None or p[0].tag == Q("pPr")), reason)
+    for props in p.iter(Q("pPr"), Q("rPr")):
+        check_literal_properties(props)
+        for tag in ("pStyle", "rStyle", "outlineLvl"):
+            need(len(props.findall(Q(tag))) <= 1, reason)
+    for ref in p.iter(Q("pStyle"), Q("rStyle"), Q("outlineLvl")):
+        run_style = ref.tag == Q("rStyle")
+        need(ref.getparent().tag == Q("rPr" if run_style else "pPr")
+             and set(ref.attrib) == {Q("val")} and not len(ref), reason)
+        if ref.tag != Q("outlineLvl"):
+            check_literal_style(ref.get(Q("val")), "character" if run_style else "paragraph", styles)
+    check_visibility(p, styles)
+
+
+def check_literal_defaults(root, styles):
+    """Preserve the ordinary visibility guard and verify its implicit chains."""
+    check_style_defaults(root, styles)
+    for item in root.findall(Q("style")):
+        kind = item.get(Q("type"))
+        if kind in ("paragraph", "character") and item.get(Q("default"), "0").lower() in ("true","1","on"):
+            check_literal_style(item.get(Q("styleId")), kind, styles)
+
+
 def check_title_runs(runs):
     """Do not infer text by dropping breaks, symbols, or other non-w:t content."""
     need(runs and all(run.tag == Q("r") and [item.tag for item in run] in

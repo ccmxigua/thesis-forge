@@ -392,6 +392,107 @@ title-click result and numeric-glyph click result in independent observations.
 A correct nested target, a cached PAGE result, a local PDF link and a working
 standalone number each leave an automatic TOC number click unverified.
 
+### Separate saved title changes from folio changes
+
+Use an independent, untouched copy of the same synthetic input. Save a second
+copy after an equal-length heading edit and an explicit page break, before
+activating the automatic TOC command. Check that the downloaded body already
+contains both edits and the old TOC. Keep each download and its hash. A saved
+indicator can precede the updated download. If an early download lacks an
+edit, preserve it and obtain a fresh download of the same object. Repeating
+the editing command could introduce an extra break.
+
+Record the exact control or ribbon item used, any mode selected, editor,
+visible revision and time. Use independent copies for page-only and whole
+updates if both are available. The [Word update guide](https://support.microsoft.com/en-us/word/update-a-table-of-contents)
+describes these choices. When the editor exposes only one command, record
+its label and leave the unobserved modes unverified. Preserve the saved
+result and a separate download after closing and reopening the same object.
+
+    python scripts/native_toc_cache_diagnostic.py BEFORE.docx AFTER.docx \
+      --before-sha256 "$BEFORE_SHA" --after-sha256 "$AFTER_SHA" \
+      --refresh-signals --signal-control CONTROL.docx \
+      --signal-control-sha256 "$CONTROL_SHA" --signal-reopened REOPENED.docx
+
+Use independent regular files with exact hashes and paths free of traversal
+components and user-created symlinks. Optional control and reopened files
+can be omitted. A supplied reopened file must be byte-identical to AFTER.
+If it differs, retain both revisions and compare them separately. Matching
+bytes alone cannot establish that a reopen occurred.
+
+This read-only option covers a single automatic heading-range TOC, in
+direct body paragraphs or one unbound block content control. Each row has
+one local HYPERLINK field or one local `w:hyperlink`, with a literal title, a
+tab and a matching nested PAGEREF. Mixed shapes, relationship-backed links,
+ambiguous ranges, hidden results, dirty or locked controls and unsupported
+field instructions hold. The default parser, candidate writers and strict
+native checks retain their existing scopes.
+
+Some editors enclose the directory in a return bookmark. The read-only
+comparison accepts an exact, unreferenced `_GoBack` pair in a single
+`Table of Contents` gallery control. It must start before the literal title,
+outside the field, and finish immediately after the outer field end on the
+final row or a dedicated end paragraph. Other markers, additional content,
+bindings and bookmark references in any saved story withhold this result.
+Keep the bookmark and original package intact.
+
+Review `comparison.refresh_signals` alongside the ordinary bookmark comparison.
+A rebuilt TOC can replace every automatic target name. For each match the
+option requires the same valid, unique paragraph ID in both saved revisions,
+an exact visible heading string, style, outline level, source and target
+section, and consistent surviving bookmarks. [Paragraph IDs](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/a0e7d2e2-2246-44c6-96e8-1cf009823615)
+have local scope. These observations cannot establish common file identity.
+Rows are never paired by ordinal. A conflict leaves the affected targets
+unmatched, sets `correspondence_status` to `hold` and withholds the totals.
+The outer `diagnostic_only` status describes the report. Check the nested
+statuses before interpreting any counts.
+
+An optional control requires the same exact original bookmarks, saved titles
+and folios as BEFORE, matching control headings and compatible identifiers.
+An untouched control may lack paragraph IDs. Invalid or conflicting IDs,
+missing rows and contradictory aliases withhold the rename count. Review
+`control_style_id_conflicts` when a saved style identifier changed under a
+surviving bookmark. Matching display names cannot restore the control binding.
+`same_length_renames` counts Unicode code points. Equal lengths cannot prove
+equal layout. `page_break_counts` and each row's `preceding_body_page_breaks`
+count direct explicit page breaks. Paragraph formatting and last-rendered
+hints do not contribute. `signal_context.section_order_issues` lists the
+one-based section numbers affected by a property ordering problem. Capture
+a separate revision before entering header preview.
+
+On a seven-page synthetic Word Web case, a title edit reached the directory
+and four saved labels became 2, 3, 5 and 6. The two headings on each target
+page shared visible footers 8 and 11 on physical pages 3 and 6. Even a
+constant offset would leave conflicting labels within each page. Check the
+heading and continuation header, actual footer, title link and numeral
+center separately. Repeat after reopening. Bind any print and export to
+their respective before and after downloads. A command, native page, click,
+print result or live STYLEREF update cannot be inferred from these counts.
+
+### Check saved chapter headers separately
+
+Combine `--refresh-signals` and `--section-stories` for a bounded check of
+`saved_chapter_headers` on each supplied revision. Inspect its own status and
+findings. It traces the actual default header part for each of at least two
+consecutive chapter sections, each starting at its single selected heading.
+The active STYLEREF must select the first occurrence of the same heading style.
+It compares literal saved text with chapter headings using exact equality.
+The values `same_section`, `different_section` and `no_exact_heading` describe
+that comparison. A matching section is identified by its one-based number.
+Shared or inherited headers, first-page or even-page alternatives, ambiguous
+headings and unsupported section boundaries withhold the chapter rows.
+A chapter hold leaves the separate TOC observations available. No file is
+rewritten and existing protection and release checks still apply.
+
+For an online edit, inspect both the chapter start and a continuation page
+before refreshing, after each command, after a real close and reopen, and in
+any authorized output. A live header can retain old text while both saved
+parts contain the same chapter. A later export can resolve both headers
+correctly without changing either saved part. A range export covers only the
+selected pages. For a two-digit label, record the whole-number center and
+each digit center at a stable zoom and position. Right-edge probes help
+diagnose hit areas and cannot replace failed center clicks.
+
 ## G. Optional PDF observations
 
 Compare two saved DOCX revisions first. Save a PDF of the AFTER revision and,

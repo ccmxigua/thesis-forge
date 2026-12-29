@@ -31,6 +31,24 @@ unsupported other-story consumer, or unproved body/TOC shape is `hold`;
 it cannot be interpreted as absence of shared names. Inventory never writes
 a candidate or changes the source.
 
+A supported source can contain chapter headers whose STYLEREF operand
+selects a style. This preflight records their part names in
+`style_reference_headers`. It accepts one complex field in a single
+paragraph of a local, relationship-bound header. The instruction must
+contain one literal heading level from 1 through 9 in one instruction run.
+The style must resolve uniquely and the result must be visible, nonempty
+and structurally unambiguous. Additional switches, named operands, mixed
+or nested fields, uncertain controls and other stories hold. The part list
+includes stored headers and makes no claim about which page displays them.
+
+The style field still copies text. The limited proof allows the bookmark
+preflight to distinguish it from a bookmark consumer while requiring every
+header part and all source text to remain unchanged. Other reference
+inventory callers keep their existing scope. A content-control TOC still
+falls outside this paragraph-only write operation even when the separate
+[saved comparison](word-web-post-native-cache-candidates.md#separate-saved-title-changes-from-folio-changes)
+can observe its results.
+
 After the owner authorizes an isolated candidate, use the same SHA and a
 new destination:
 
@@ -71,6 +89,15 @@ re-parsed: no remaining shared target, exactly two automatic consumers of
 each new name, and every original independent consumer still bound to the
 same target hash/section. If no shared names are present, no new file is
 produced.
+
+In the preventive receipt, both `shared_targets` and `bookmark_pairs_added`
+identify the original independent name as `old_anchor` and the new automatic
+name as `new_toc_anchor`. Each `new_id` belongs to that new automatic name
+in the re-opened output XML. A mismatch with the inserted markers stops the
+write. Older preventive receipts can show the opposite direction in
+`bookmark_pairs_added`. For those receipts, recheck the source, the
+plan in `shared_targets` and the actual output XML before using the mapping.
+This change does not reinterpret post-refresh recovery receipts.
 
 An isolated candidate's successful status is
 `candidate_requires_native_review` (exit 0); HOLD has exit 2 and no output.

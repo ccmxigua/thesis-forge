@@ -258,3 +258,214 @@ def test_independent_ref_point_range_cannot_be_assumed_complete(source):
  source=change_part(source,DOC,mutate)
  out=source.parent/'point-risk.docx';r=prepare_separated_candidate(source,out,h(source.read_bytes()))
  assert r['status']=='hold' and not out.exists()
+
+
+def add_style_header(source, code=' STYLEREF 1 ', *, footer=False):
+    from docx import Document
+    from tests.bookmark_recovery_fixture import field
+    d = Document(source)
+    sec = d.sections[-1]
+    story = sec.footer if footer else sec.header
+    story.is_linked_to_previous = False
+    field(story.paragraphs[0]._p, code, 'Synthetic second chapter 29')
+    path = source.with_name('with-style-header.docx')
+    d.save(path)
+    return path
+
+
+def test_numeric_styleref_is_only_proved_for_preventive_bookmark_scope(source):
+    from docx import Document
+    from word_reference_inventory import inspect_references
+    src = add_style_header(source)
+    raw = src.read_bytes()
+    # STYLEREF does copy text. Never use this proof to authorize a text edit.
+    assert not inspect_references(Document(src))['valid']
+    proof = inventory_shared_targets(src, h(raw))
+    assert proof['status'] == 'shared_targets_found', proof
+    assert proof['style_reference_headers'] == ['/word/header1.xml']
+    assert [x['old_anchor'] for x in proof['shared_targets']] == old
+    assert proof['standalone_count'] == 5
+    dest = source.parent/'separated.docx'
+    result = prepare_separated_candidate(src, dest, h(raw))
+    assert result['status'] == 'candidate_requires_native_review', result
+    assert result['style_reference_headers'] == proof['style_reference_headers']
+    assert result['native_refresh_pass'] is result['submission_ready'] is False
+    assert result['exact_inverse_xml'] and src.read_bytes() == raw
+    with ZipFile(src) as a, ZipFile(dest) as b:
+        assert [n for n in a.namelist() if a.read(n) != b.read(n)] == [DOC]
+    again = inventory_shared_targets(dest, h(dest.read_bytes()))
+    assert again['status'] == 'not_applicable_no_shared_targets'
+    assert again['style_reference_headers'] == proof['style_reference_headers']
+    assert not inspect_references(Document(dest))['valid']
+
+
+@pytest.mark.parametrize('case', ['footer', 'body', 'style_name', 'switch', 'operand', 'simple',
+    'dirty', 'locked', 'nested', 'mixed', 'hidden', 'unknown_style', 'complex_cache', 'split',
+    'nested_code', 'mixed_properties', 'field_data', 'unknown_control', 'payload_text',
+    'empty_result', 'extra_properties', 'foreign_attribute', 'foreign_control', 'late_ppr', 'run_text', 'rpr_tail'])
+def test_unproved_style_reference_remains_a_hold_without_output(source, case):
+    code = {'style_name':' STYLEREF "Heading 1" ', 'switch':r' STYLEREF 1 \l ',
+            'operand':' STYLEREF StableGammaSynthetic '}.get(case, ' STYLEREF 1 ')
+    src = add_style_header(source, code, footer=case == 'footer')
+
+    def modify(root):
+        from tests.bookmark_recovery_fixture import field
+        p = root.find(W+'p')
+        if case == 'body':
+            field(root.find(W+'body').find(W+'p'), code, 'X')
+        elif case == 'simple':
+            p.clear()
+            n = E.SubElement(p, W+'fldSimple', {W+'instr':code})
+            E.SubElement(E.SubElement(n, W+'r'), W+'t').text = 'cache'
+        elif case in ('dirty', 'locked'):
+            list(root.iter(W+'fldChar'))[-1].set(W+('dirty' if case == 'dirty' else 'fldLock'), '1')
+        elif case == 'mixed':
+            field(p, ' REF StableGammaSynthetic ', 'target')
+        elif case == 'nested':
+            marker = p.findall(W+'r')[-1]
+            field(p, ' REF StableGammaSynthetic ', 'target')
+            p.append(marker)
+        elif case == 'hidden':
+            E.SubElement(E.SubElement(p.findall(W+'r')[-2], W+'rPr'), W+'vanish')
+        elif case == 'unknown_style':
+            next(root.iter(W+'pStyle')).set(W+'val','AbsentHeaderStyle')
+        elif case == 'complex_cache':
+            E.SubElement(p.findall(W+'r')[-2], W+'sym')
+        elif case == 'nested_code':
+            E.SubElement(next(root.iter(W+'instrText')), W+'opaque')
+        elif case == 'mixed_properties':
+            E.SubElement(p.find(W+'pPr'), W+'t').text = 'unresolved'
+        elif case == 'field_data':
+            E.SubElement(next(root.iter(W+'fldChar')),W+'fldData').text = 'abc'
+        elif case == 'unknown_control':
+            next(root.iter(W+'fldChar')).set(W+'data','abc')
+        elif case == 'payload_text':
+            next(root.iter(W+'fldChar')).text = 'unexpected'
+        elif case == 'empty_result':
+            next(root.iter(W+'t')).text = '   '
+        elif case == 'extra_properties':
+            E.SubElement(p.findall(W+'r')[0],W+'rPr')
+        elif case == 'foreign_attribute':
+            next(root.iter(W+'instrText')).set('{urn:other}space','preserve')
+        elif case == 'foreign_control':
+            next(root.iter(W+'fldChar')).set('{urn:other}type','hidden')
+        elif case == 'late_ppr':
+            p.append(p.find(W+'pPr'))
+        elif case == 'run_text':
+            next(root.iter(W+'r')).text = 'unbound'
+        elif case == 'rpr_tail':
+            run = next(root.iter(W+'r'))
+            prop = E.Element(W+'rPr')
+            prop.tail = 'unbound'
+            run.insert(0,prop)
+        elif case == 'split':
+            token = next(root.iter(W+'instrText'))
+            token.text = ' STYLE'
+            run = E.Element(W+'r')
+            E.SubElement(run, W+'instrText').text = 'REF 1 '
+            token.getparent().addnext(run)
+
+    if case not in ('footer', 'style_name', 'switch', 'operand'):
+        src = change_part(src, DOC if case == 'body' else 'word/header1.xml', modify)
+    raw = src.read_bytes()
+    dst = source.parent/'unsafe.docx'
+    assert inventory_shared_targets(src,h(raw))['status'] == 'hold'
+    assert prepare_separated_candidate(src,dst,h(raw))['status'] == 'hold'
+    assert src.read_bytes() == raw and not dst.exists()
+
+
+@pytest.mark.parametrize('case', ['text', 'tail', 'property_content', 'two_styles', 'binding',
+    'unbound_base', 'second_base', 'cross_type', 'paragraph_tail', 'style_alias',
+    'unbound_heading', 'header_style_name', 'context_field', 'branch'])
+def test_styleref_header_ownership_requires_literal_shape_and_resolved_styles(source,case):
+    src = add_style_header(source)
+    style_case = case in ('unbound_base','second_base','cross_type','unbound_heading','header_style_name')
+    def modify(root):
+        if style_case:
+            ident = 'Heading1' if case == 'unbound_heading' else 'Header'
+            style = next(c for c in root.iter(W+'style') if c.get(W+'styleId') == ident)
+            if case == 'second_base':
+                E.SubElement(style,W+'basedOn',{W+'val':'Unknown'})
+            elif case == 'header_style_name':
+                E.SubElement(style,W+'name',{W+'val':'Unresolved'})
+            else:
+                style.find(W+'basedOn').set(W+'val','DefaultParagraphFont' if case=='cross_type' else 'Unknown')
+            return
+        p = root[0]
+        props = p.find(W+'pPr')
+        if case == 'text':
+            p.text = 'unbound'
+        elif case == 'tail':
+            next(p.iter(W+'r')).tail = 'unbound'
+        elif case == 'paragraph_tail':
+            p.tail = 'unbound'
+        elif case == 'property_content':
+            E.SubElement(props,W+'sym',{W+'char':'F0A1'})
+        elif case == 'two_styles':
+            E.SubElement(props,W+'pStyle',{W+'val':'Normal'})
+        elif case == 'binding':
+            E.SubElement(props,W+'dataBinding',{W+'storeItemID':'unknown'})
+        elif case == 'style_alias':
+            props.find(W+'pStyle').set('{urn:other}val','Normal')
+        elif case == 'context_field':
+            E.SubElement(props,W+'br',{W+'type':'page'})
+        elif case == 'branch':
+            E.SubElement(props,'{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent')
+    src = change_part(src, 'word/styles.xml' if style_case else 'word/header1.xml',modify)
+    original = src.read_bytes()
+    dst = src.parent/'unsafe-reference.docx'
+    assert inventory_shared_targets(src,h(original))['status']=='hold'
+    assert prepare_separated_candidate(src,dst,h(original))['status']=='hold'
+    assert src.read_bytes()==original and not dst.exists()
+
+
+@pytest.mark.parametrize("styled", [False, True])
+def test_preventive_added_pairs_match_the_source_and_written_toc_names(source, styled):
+    src = add_style_header(source) if styled else source
+    result_file = src.with_name("reported.docx")
+    result = prepare_separated_candidate(src, result_file, h(src.read_bytes()))
+    assert result["status"] == "candidate_requires_native_review"
+    plan = result["shared_targets"]
+    rows = result["bookmark_pairs_added"]
+    assert len(rows) == len(plan) == 2
+    with ZipFile(src) as a, ZipFile(result_file) as b:
+        original = E.fromstring(a.read(DOC))
+        edited = E.fromstring(b.read(DOC))
+        marks = {n.get(W+"name"):n for n in edited.iter(W+"bookmarkStart")}
+        old_names = {n.get(W+"name") for n in original.iter(W+"bookmarkStart")}
+        for item, planned in zip(rows, plan):
+            for field in ("old_anchor", "new_toc_anchor", "paragraph_text_sha256"):
+                assert item[field] == planned[field]
+            prior, current = item["old_anchor"], item["new_toc_anchor"]
+            assert prior in old_names and current not in old_names
+            assert marks[current].get(W+"id") == item["new_id"]
+            assert marks[current].getparent() is marks[prior].getparent()
+            users = [(n.text or "").strip().split()[0] for n in edited.iter(W+"instrText")
+                     if current in (n.text or "")]
+            assert sorted(users) == ["HYPERLINK", "PAGEREF"]
+
+
+@pytest.mark.parametrize("damage", ["changed_alias", "repeated_alias", "wrong_text_hash"])
+def test_inconsistent_added_pair_metadata_stops_before_publication(source, monkeypatch, damage):
+    import pre_native_toc_anchor_separation as module
+    original = source.read_bytes()
+    real_patch = module.patch_bookmark_bytes
+
+    def inconsistent_receipt(*args, **kwargs):
+        xml, changes = real_patch(*args, **kwargs)
+        # The private recovery helper describes aliases in reverse. Mutating its
+        # metadata must never produce a contradictory public receipt.
+        if damage == "changed_alias":
+            changes[0]["new_toc_anchor"] = "NoSuchSourceAlias"
+        elif damage == "repeated_alias":
+            changes[1]["new_toc_anchor"] = changes[0]["new_toc_anchor"]
+        else:
+            changes[0]["paragraph_text_sha256"] = "0" * 64
+        return xml, changes
+
+    monkeypatch.setattr(module, "patch_bookmark_bytes", inconsistent_receipt)
+    destination = source.with_name("mismatched.docx")
+    report = prepare_separated_candidate(source, destination, h(original))
+    assert report["status"] == "hold"
+    assert report["findings"] == ["preventive_added_anchor_mismatch"]
+    assert not destination.exists() and source.read_bytes() == original

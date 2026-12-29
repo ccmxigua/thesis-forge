@@ -7,6 +7,15 @@ the deterministic reconciler records a typed, non-convertible pending question
 and blocks generation, not merely submission. A reference-list example that
 mentions another standard is not automatically a normative instruction.
 
+A numbered list can also contain school requirements. A leading `[1]`,
+`【1】` or equivalent full-width digits do not suppress a direct, dated
+bibliography instruction. The reconciliation record keeps the original
+number, text, evidence and source role. Numbered references with an author,
+a publication-type suffix or title prose remain observations. Verify other
+wording during semantic review. A numbered rule can hold generation for an
+edition conflict. It does not independently authorize an unattended 2025
+render or change the school edition.
+
 Optional: `current_session.py run ... --style-template <actual-template.docx>
 --external-standard-evidence <exact-reviewed-html-file>`. The file must remain
 outside the run directory and match a release-reviewed digest and byte length.
@@ -159,6 +168,9 @@ An updated style requires fresh review and regression tests.
   parent fields hold. Biber 2.24 in both document and tool mode gave the
   parent EID for a conflicting child in the synthetic control. Keep the
   conflict on hold regardless of field order or tool version.
+  [Biber 2.23 introduced `--dieonwarning`](https://github.com/plk/biber/blob/950d265f9b5d7a2b8e315125e1d5123e2a05fb9f/Changes#L8-L13).
+  Check that option with the same flags used for resolution before submitting
+  the database. A datamodel error switch alone can miss warning-only losses.
 * Pandoc controls [inline reference priority](https://pandoc.org/MANUAL.html#specifying-bibliographic-data).
   Never merge inline records into the external database. If an inline record
   needs its own identifier projection, pause. Duplicate inline IDs, duplicate

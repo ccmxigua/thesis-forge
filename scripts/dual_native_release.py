@@ -585,8 +585,7 @@ def _mechanical_toc_evidence(final: Path, pdf: Path, layout: dict, docx_record: 
     return result
 
 
-def _mechanical_styleref_evidence(final: Path, pdf: Path, spec: dict, docx_record: dict,
-                                  pdf_record: dict, review: dict) -> dict:
+def _audit_source_headers(final: Path, pdf: Path, spec: dict) -> dict:
     from applicability import evaluate_applicability
     from dynamic_styleref_header_gate import audit_styleref_headers
 
@@ -598,7 +597,12 @@ def _mechanical_styleref_evidence(final: Path, pdf: Path, spec: dict, docx_recor
         and evaluate_applicability(r.get("applicability"), thesis_profile=spec.get("thesis_profile"))["result"] != "false"
         for r in spec.get("requirements", [])
     )
-    result = audit_styleref_headers(final, pdf, require_dynamic=required, require_heading1=required)
+    return audit_styleref_headers(final, pdf, require_dynamic=required, require_heading1=required)
+
+
+def _mechanical_styleref_evidence(final: Path, pdf: Path, spec: dict, docx_record: dict,
+                                  pdf_record: dict, review: dict) -> dict:
+    result = _audit_source_headers(final, pdf, spec)
     if result.get("docx_sha256") != docx_record["sha256"] or result.get("pdf_sha256") != pdf_record["sha256"]:
         raise ValueError("mechanical STYLEREF evidence artifact hash differs from signed capture")
     if result["status"] == "hold":
@@ -610,6 +614,78 @@ def _mechanical_styleref_evidence(final: Path, pdf: Path, spec: dict, docx_recor
         }:
             raise ValueError("mechanical STYLEREF header gate: styleref_page_map_mismatch")
     return result
+
+
+def _click_zones(folio: str) -> list[str]:
+    zones = ["title", "folio_center"]
+    if len(folio) > 1:
+        zones.extend(f"folio_char_{i}" for i in range(1, len(folio) + 1))
+    return zones
+
+
+def _interaction_template(capture_id: str, toc: dict, headers: dict) -> dict:
+    """Preallocate only identifiers. No observation can be inferred from the PDF."""
+    rows = {}
+    for row in toc["rows"]:
+        clicks = {zone: dict.fromkeys(("gesture", "target_title", "target_physical_page", "target_footer"))
+                  for zone in _click_zones(row["printed_folio"])}
+        rows[row["anchor"]] = {"source_physical_page": None, "displayed_title": None,
+                               "displayed_folio": None, "clicks": clicks}
+    pages = {str(page["physical_page"]): {"opened": None, "reopened": None}
+             for page in headers["pages"] if page["status"] == "verified"}
+    fields = dict.fromkeys(("TOC", "PAGE")) if rows else {}
+    if pages:
+        fields["STYLEREF"] = None
+    return {"scope": None, "capture_id": capture_id, "saved_docx_sha256": None,
+            "reopened_docx_sha256": None, "pdf_sha256": None, "closed_and_reopened": None,
+            "fields_after_reopen": fields, "toc": rows, "headers": pages}
+
+
+def _editor_interaction(observation: dict, capture_id: str, docx_sha: str, pdf_sha: str,
+                        toc: dict, headers: dict) -> dict:
+    """Check the witness's first direct activations on the reopened, frozen desktop source."""
+    template = _interaction_template(capture_id, toc, headers)
+    if not template["fields_after_reopen"]:
+        return {"status": "not_applicable", "web_verified": False, "live_update_verified": False}
+
+    def require(ok, reason):
+        if not ok:
+            raise ValueError("editor_interaction_" + reason)
+
+    data = observation.get("editor_interaction")
+    require(isinstance(data, dict), "missing")
+    require(set(data) == set(template) and data["scope"] == "desktop_full_document", "scope")
+    require(data["capture_id"] == capture_id and data["pdf_sha256"] == pdf_sha
+            and data["saved_docx_sha256"] == data["reopened_docx_sha256"] == docx_sha, "binding")
+    require(data["closed_and_reopened"] is True, "reopen")
+    require(data["fields_after_reopen"] == dict.fromkeys(template["fields_after_reopen"], "active"), "fields")
+    rows, pages = data["toc"], data["headers"]
+    require(isinstance(rows, dict) and rows.keys() == template["toc"].keys(), "toc_coverage")
+    require(isinstance(pages, dict) and pages.keys() == template["headers"].keys(), "header_coverage")
+    for row in toc["rows"]:
+        anchor = row["anchor"]
+        record, expected = rows[anchor], template["toc"][anchor]
+        require(isinstance(record, dict) and record.keys() == expected.keys()
+                and type(record["source_physical_page"]) is int
+                and record["source_physical_page"] == row["source_physical_page"]
+                and record["displayed_title"] == row["title"]
+                and record["displayed_folio"] == row["printed_folio"], f"source_{anchor}")
+        clicks = record["clicks"]
+        require(isinstance(clicks, dict) and clicks.keys() == expected["clicks"].keys(),
+                f"click_coverage_{anchor}")
+        for zone, click in clicks.items():
+            require(isinstance(click, dict) and click.keys() == expected["clicks"][zone].keys()
+                    and click["gesture"] in ("click", "ctrl_click", "cmd_click")
+                    and type(click["target_physical_page"]) is int
+                    and click["target_physical_page"] == row["target_physical_page"]
+                    and click["target_title"] == row["title"]
+                    and click["target_footer"] == row["target_footer"], f"click_{anchor}_{zone}")
+    for page in headers["pages"]:
+        if page["status"] == "verified":
+            key = str(page["physical_page"])
+            require(pages[key] == dict.fromkeys(("opened", "reopened"), page["expected_header"]),
+                    f"header_page_{key}")
+    return {"status": "witnessed", "observation": data, "web_verified": False, "live_update_verified": False}
 
 
 def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInputs) -> tuple[dict, dict[str, dict]]:
@@ -702,6 +778,8 @@ def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInpu
             rendered, observation["fonts"], observation.get("font_absences", []),
             _object(inputs.format_spec), layout, final,
         )
+    interaction = _editor_interaction(observation, capture_id, current["sha256"], files["pdf"]["sha256"],
+                                      toc_evidence, header_evidence)
     for record in (*files.values(), *review_dependencies.values()):
         _bound_file(record)
     return {
@@ -712,6 +790,7 @@ def _verify_capture(editor: str, payload: dict, final: Path, inputs: ReleaseInpu
         "page_count": review["page_count"], "visual_run_id": review["run_id"],
         "review_method": review["review_method"], "font_inventory": inventory,
         "font_checks": observation["fonts"], "layout": layout, "mechanical_toc_folio": toc_evidence, "mechanical_styleref": header_evidence,
+        "editor_interaction": interaction,
         "accepted_differences": differences,
     }, review_dependencies
 
@@ -788,13 +867,71 @@ def verify_release(final: Path, inputs: ReleaseInputs) -> dict:
     }
 
 
+def _review_route(args) -> dict:
+    """Read the source in place. A navigation plan and blank worksheet are never receipts."""
+    from docx import Document
+    from uno_toc_evidence import _level
+
+    source = file_record(args.docx)
+    doc = Document(args.docx)
+    headings = [{"paragraph": number, "level": level + 1, "text": paragraph.text}
+                for number, paragraph in enumerate(doc.paragraphs, 1)
+                if (level := _level(paragraph)) is not None and 0 <= level < 9]
+    result = {
+        "protocol": "web_review_and_native_worksheet_v1", "docx": source,
+        "web_review": {"mode": "original_navigation", "word": ["导航", "标题"], "wps": ["视图", "大纲"],
+                       "source_heading_candidates": headings, "title_only_toc": "isolated_review_copy_only"},
+        "formal_status": "hold", "web_verified": False, "native_verified": False, "submission_ready": False,
+    }
+    pair = (args.pdf, args.capture_request, args.render_report, args.format_spec)
+    if not any(pair):
+        _bound_file(source)
+        return result
+    if not all(pair):
+        raise ValueError("paired worksheet requires --pdf, --capture-request, --render-report and --format-spec")
+    pdf, request, report, spec = map(file_record, pair)
+    capture, render = _object(args.capture_request), _object(args.render_report)
+    editor = capture["editor"]
+    if (capture["protocol"] != CAPTURE_REQUEST or not _text(capture["capture_id"])
+            or capture["docx"] != source or render["source_docx"] != source
+            or render["renderer"]["name"] != EDITOR_NAMES[editor]
+            or any(render["rendered_pdf"].get(k) != pdf[k] for k in ("path", "sha256"))):
+        raise ValueError("worksheet source, editor or paired PDF differs from capture and render report")
+    from native_toc_folio_gate import audit_toc_folios
+    from visual_review_protocol import build_page_map, renderer_scope
+
+    if renderer_scope(render, pdf["sha256"])["scope"] != f"{editor}_delivery":
+        raise ValueError("unsupported renderer for desktop worksheet")
+    toc = audit_toc_folios(args.docx, args.pdf)
+    headers = _audit_source_headers(args.docx, args.pdf, _object(args.format_spec))
+    if any(r.get("docx_sha256") != source["sha256"] or r.get("pdf_sha256") != pdf["sha256"]
+           for r in (toc, headers)):
+        raise ValueError("worksheet artifacts changed while reading")
+    blocked = (toc["status"] == "hold" or headers["status"] == "hold"
+               or ("toc" in _docx_layout(args.docx) and toc["status"] != "verified"))
+    facts = [{k: page[k] for k in ("physical_pdf_page", "pdf_page_label",
+                                  "visible_folio_text_candidates", "visible_folio_status")}
+             for page in build_page_map(args.pdf)]
+    result.update(editor=editor, pdf=pdf, capture_request=request, render_report=report, format_spec=spec,
+                  page_facts=facts, mechanical_toc_folio=toc, mechanical_styleref=headers,
+                  worksheet_status="hold" if blocked else "awaiting_observations")
+    if not blocked:
+        result["editor_interaction_template"] = _interaction_template(capture["capture_id"], toc, headers)
+    for record in (source, pdf, request, report, spec):
+        _bound_file(record)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
+    route = subparsers.add_parser("review-route", help="original web navigation and optional blank desktop worksheet")
+    for name in ("pdf", "capture-request", "render-report", "format-spec"):
+        route.add_argument(f"--{name}", type=Path)
     capture = subparsers.add_parser("prepare-capture", help="record the pinned DOCX before native inspection")
     wps = subparsers.add_parser("describe-wps-export", help="bind a WPS PDF for page review")
     issue = subparsers.add_parser("draft-observation", help="assemble the unsigned bytes for an independent witness")
-    for command in (capture, wps, issue):
+    for command in (route, capture, wps, issue):
         command.add_argument("docx", type=Path)
         command.add_argument("--out", type=Path, required=True)
     for command in (wps, issue):
@@ -811,7 +948,9 @@ def main(argv: list[str] | None = None) -> int:
     if paths_alias(inputs + [args.out]) or args.out.exists():
         parser.error("evidence output must be a new path distinct from all inputs")
     try:
-        if args.action == "prepare-capture":
+        if args.action == "review-route":
+            result = _review_route(args)
+        elif args.action == "prepare-capture":
             result = {
                 "protocol": CAPTURE_REQUEST, "editor": args.editor, "capture_id": str(uuid.uuid4()),
                 "created_at": datetime.now(timezone.utc).isoformat(), "docx": file_record(args.docx),
@@ -845,6 +984,8 @@ def main(argv: list[str] | None = None) -> int:
             ))
             result = payload
         atomic_write_text(args.out, strict_json_dumps(result, indent=2) + "\n")
+        if args.action == "review-route" and result.get("worksheet_status") == "hold":
+            return 2
     except ERRORS as exc:
         parser.exit(2, f"native evidence HOLD: {exc}\n")
     return 0

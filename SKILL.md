@@ -223,6 +223,13 @@ Use `current_output_instance` / `docx_property_status` for the DOCX layer
 and `rendered_output_instance` for the PDF layer. The combined result never
 overrides the DOCX-layer evidence or waives formal release gates.
 
+For [web review and formal acceptance](docs/dual-native-release.md#review-route),
+keep the original private DOCX. Use Word Navigation → Headings (导航 → 标题)
+or WPS View → Outline (视图 → 大纲). A title-only TOC belongs only in a
+separate review copy when expressly needed. Preserve the formal numbered
+TOC, active STYLEREF, page fields and math. Use `dual_native_release.py
+review-route` to prepare source headings or a blank per-editor worksheet.
+
 Use Microsoft Word for the web or WPS Docs (online Writer) for authorized DOCX
 editor inspection, review, or editing; desktop apps are not a prerequisite
 for those tasks. Use the accessible editor to keep scoped work moving if the
@@ -391,7 +398,10 @@ is null, not the input hash. Native URL/version changes invalidate reuse.
 For formal release, complete the [dual native visual gate](docs/dual-native-release.md)
 through `post_render_acceptance.py`. Both WPS Writer and Microsoft Word must
 independently pass full-page review, actual font checks, and key-page layout
-checks on the same final DOCX SHA-256. A missing, unresolved, or mismatched
+checks on the same final DOCX SHA-256. For linked contents and dynamic
+headers, include witnessed editor actions on that saved and reopened file.
+Keep web navigation, live edits and selected-page output separate.
+A missing, unresolved, or mismatched
 receipt holds release. Bind both reviews again when the final DOCX bytes change.
 
 For an explicit school text-color requirement, bind `font.color` to the

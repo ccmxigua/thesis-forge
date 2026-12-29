@@ -47,6 +47,28 @@ def _write(path: Path, payload: dict | list) -> Path:
     return path
 
 
+def _test_interaction(docx, pdf, capture, rows, headers=None):
+    """Explicit TEST observations independent of the production planner and PDF parser."""
+    checks = {"scope": "desktop_full_document", "capture_id": json.loads(capture.read_bytes())["capture_id"],
+              "saved_docx_sha256": visual.sha256_file(docx), "reopened_docx_sha256": visual.sha256_file(docx),
+              "pdf_sha256": visual.sha256_file(pdf), "closed_and_reopened": True,
+              "fields_after_reopen": {}, "toc": {}, "headers": {}}
+    if rows:
+        checks["fields_after_reopen"].update(TOC="active", PAGE="active")
+    for anchor, title, origin, displayed, target in rows:
+        zones = ["title", "folio_center"]
+        if len(displayed) > 1:
+            zones += [f"folio_char_{i + 1}" for i in range(len(displayed))]
+        checks["toc"][anchor] = {
+            "source_physical_page": origin, "displayed_title": title, "displayed_folio": displayed,
+            "clicks": {zone: {"gesture": "click", "target_title": title, "target_footer": displayed,
+                              "target_physical_page": target} for zone in zones}}
+    if headers:
+        checks["fields_after_reopen"]["STYLEREF"] = "active"
+        checks["headers"] = {str(n): {"opened": text, "reopened": text} for n, text in headers.items()}
+    return checks
+
+
 def _sign(path: Path, private_key: Path) -> Path:
     subprocess.run(
         ["/usr/bin/ssh-keygen", "-Y", "sign", "-f", str(private_key), "-n", native.SIGNATURE_NAMESPACE, str(path)],
@@ -284,6 +306,8 @@ class _DualEvidence:
                              {"system": "Darwin", "version": "27.2.1"}), "editor_version": version,
                 "docx_sha256_before_open": visual.sha256_file(cls.docx),
                 "docx_sha256_after_export": visual.sha256_file(cls.docx),
+                "editor_interaction": _test_interaction(
+                    cls.docx, pdf, capture_request, [("_SyntheticTOC", LABELS[1], 2, "3", 3)]),
                 "fonts": [{
                     "page": index, "text": text, "font": FONT, "size_pt": 12,
                     "requirement_id": rid, "font_slot": "cjk" if rid == "R1" else "latin",
@@ -432,6 +456,16 @@ class DualNativeReleaseTests(_DualEvidence, unittest.TestCase):
         code, report = self.audit(word_receipt=path)
         self.assertEqual(code, 2)
         self.assertIn("operating system disagree", report["dual_native_release"]["editors"]["word"]["reason"])
+
+    def test_formal_entry_rejects_signed_visual_only_observation(self):
+        wps = self.artifacts["wps"]
+        data = json.loads(wps["receipt"].read_bytes())
+        del data["observation"]["editor_interaction"]
+        other = _sign(_write(self.root / "no-interaction.json", data), wps["key"])
+        code, report = self.audit(wps_receipt=other)
+        self.assertEqual(code, 2)
+        self.assertFalse(report["submission_ready"])
+        self.assertIn("editor_interaction_missing", report["dual_native_release"]["editors"]["wps"]["reason"])
 
     def test_matching_native_evidence_releases_with_allowed_render_difference(self) -> None:
         code, report = self.audit()

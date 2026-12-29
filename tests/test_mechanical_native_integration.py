@@ -16,7 +16,7 @@ from docx.enum.section import WD_SECTION_START
 from docx.shared import Pt
 
 from tests.test_native_toc_folio_gate import field,node
-from tests.test_dual_native_release import _browser_review,_write,_sign,FONT
+from tests.test_dual_native_release import _browser_review,_write,_sign,_test_interaction,FONT
 import dual_native_release as native
 import render_attestation
 import visual_page_review as visual
@@ -147,6 +147,9 @@ class MechanicalNativeIntegration(unittest.TestCase):
             "observed_at":datetime.now(timezone.utc).isoformat(),"platform":{"system":"Darwin","version":"27.2.1"},
             "editor_version":version,"docx_sha256_before_open":visual.sha256_file(docx),
             "docx_sha256_after_export":visual.sha256_file(docx),
+            "editor_interaction":_test_interaction(docx, pdf, capture,
+                [("a", "Chapter one", 1, "2", 2), ("b", "Chapter two", 1, "3", 3)],
+                {2: "Chapter one", 3: "Chapter two"}),
             "fonts":[{"page":i,"text":text,"font":FONT,"size_pt":12,"requirement_id":"R1","font_slot":"latin",
                       "status":"passed","requirement":"Synthetic test source font."}
                      for i,text in enumerate(("CONTENTS","Chapter one","Chapter two"),1)],
@@ -169,6 +172,64 @@ class MechanicalNativeIntegration(unittest.TestCase):
         return native.verify_release(docx or self.docx,native.ReleaseInputs(
             self.word["receipt"] if word else None,wps["receipt"],self.word["report"] if word else None,
             self.word["review"] if word else None,self.spec,self.clauses))
+
+    def test_signed_desktop_rows_cannot_use_other_modes_or_wrong_targets(self):
+        for index, (field_path, wrong, reason) in enumerate((
+                (("scope",), "web_review", "scope"),
+                (("scope",), "selected_pages", "scope"),
+                (("capture_id",), "other", "binding"),
+                (("saved_docx_sha256",), "0" * 64, "binding"),
+                (("reopened_docx_sha256",), "1" * 64, "binding"),
+                (("pdf_sha256",), "2" * 64, "binding"),
+                (("closed_and_reopened",), 1, "reopen"),
+                (("fields_after_reopen", "STYLEREF"), "static", "fields"),
+                (("fields_after_reopen", "PAGE"), "cached", "fields"),
+                (("toc", "a", "source_physical_page"), True, "source"),
+                (("toc", "b", "displayed_folio"), "2", "source"),
+                (("toc", "a", "clicks", "title", "gesture"), "outline", "click"),
+                (("toc", "a", "clicks", "folio_center", "target_physical_page"), 3, "click"),
+                (("toc", "b", "clicks", "title", "target_title"), "Chapter one", "click"),
+                (("toc", "a", "clicks", "title", "target_footer"), "3", "click"),
+                (("headers", "3", "reopened"), "Chapter one", "header"),
+                (("headers", "2", "opened"), "Chapter two", "header"),
+                (("headers", "3"), None, "header"),
+                (("toc", "b"), None, "toc"),
+                (("toc", "b", "clicks", "folio_center"), None, "click"))):
+            with self.subTest(field=field_path, value=wrong):
+                payload = native.strict_json_read(self.wps_good["receipt"])
+                branch = payload["observation"]["editor_interaction"]
+                for name in field_path[:-1]:
+                    branch = branch[name]
+                if wrong is None:
+                    del branch[field_path[-1]]
+                else:
+                    branch[field_path[-1]] = wrong
+                new = _sign(_write(self.root/f"witness-{index}.json", payload), self.keys["wps"])
+                result = self.verify({"receipt": new}, word=False)["editors"]["wps"]
+                self.assertEqual(result["status"], "blocked")
+                self.assertIn("editor_interaction_" + reason, result["reason"])
+
+    def test_signed_visual_only_cannot_supply_editor_interactions(self):
+        payload = native.strict_json_read(self.wps_good["receipt"])
+        payload["observation"].pop("editor_interaction", None)
+        new = _sign(_write(self.root/"visual-only.json", payload), self.keys["wps"])
+        release = self.verify({"receipt": new})
+        self.assertEqual(release["status"], "hold")
+        self.assertIn("editor_interaction_missing", release["editors"]["wps"]["reason"])
+
+    def test_review_only_switch_cannot_reuse_old_folios_and_pdf(self):
+        from native_toc_folio_gate import audit_toc_folios
+        from docx.oxml.ns import qn
+        doc = Document(self.docx)
+        toc = next(doc._element.body.iter(qn("w:instrText")))
+        self.assertIn("TOC ", toc.text)
+        # Retain the old, matching PAGEREF cache and PDF on purpose.
+        toc.text += "\\n "
+        other = self.root/"suppressed.docx"
+        doc.save(other)
+        report = audit_toc_folios(other, self.wps_good["pdf"])
+        self.assertEqual(report["status"], "hold")
+        self.assertIn("toc_folios_suppressed", {x["code"] for x in report["findings"]})
 
     def test_valid_dual_fixture_reports_both_mechanical_checks(self):
         r=self.verify(self.wps_good)

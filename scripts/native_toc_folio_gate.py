@@ -145,8 +145,16 @@ def section_contracts(doc):
         result.append({"section_index":index,"page_size_pt":[width,height],
                        "top_margin_pt":top,"bottom_margin_pt":bottom,"footer_distance_pt":footer,
                        "number_format":prior_format,"start_type":start_type,
+                       "declared_number_start":pg.get(W+"start") if pg is not None else None,
                        "active_footer_parts":{variant:inherited.get(variant) for variant in active}})
     return result
+
+
+def require_unlocked(field, opcode):
+    """A matching saved result is insufficient when the native field is locked."""
+    value=field.get(W+"fldLock","false").casefold()
+    need(value in {"true","false","on","off","1","0"}, "toc_lock_flag_unresolved")
+    need(value in {"false","off","0"}, "toc_locked_"+opcode.lower())
 
 
 def footer_identity(root):
@@ -166,6 +174,7 @@ def footer_identity(root):
          "toc_footer_other_content_unresolved")
     need(not any(flag(node) for node in root.iter() if node.tag in {W+"vanish",W+"webHidden",W+"specVanish"}),
          "toc_footer_PAGE_hidden_source")
+    require_unlocked(field,"PAGE")
     tokens=code.split()
     need(tokens and tokens[0].upper()=="PAGE" and (len(tokens)==1 or
          (len(tokens)==3 and tokens[1]=="\\*" and
@@ -432,6 +441,11 @@ def source_rows(doc, *, package=None):
     row_scope_ids=[]
     rows = []
     for toc in tocs:
+        require_unlocked(toc["begin"],"TOC")
+        # A saved \n switch can coexist with old matching PAGEREF results.
+        # Never let a review-only or level-suppressed TOC inherit those folios.
+        need(not re.search(r'\\n(?=[\s"\\0-9]|$)', "".join(toc["instruction"]), re.I),
+             "toc_folios_suppressed")
         initial_count = len(rows)
         consumed_frames = set()
         need(toc["parent"] is None and ancestor(toc["begin"],"txbxContent") is None
@@ -465,6 +479,8 @@ def source_rows(doc, *, package=None):
             links = {n.get(W+"anchor") for n in nodes if n.tag == W+"hyperlink"}
             links.update(anchor_from(HYPERLINK,f) for f in nested if f["opcode"]=="HYPERLINK")
             page_refs = [f for f in nested if f["opcode"]=="PAGEREF"]
+            for ref in page_refs:
+                require_unlocked(ref["begin"],"PAGEREF")
             if id(toc) in end_control_tocs:
                 # With the exceptional outer end marker, no loose styled or
                 # manual row, alternative markup, or mixed field is accepted.
@@ -838,8 +854,6 @@ def audit_toc_folios(docx: Path, pdf: Path):
                 try:
                     origin_contract=contracts[row["source_section_index"]]
                     target_contract=contracts[row["target_section_index"]]
-                    footer_contract=target_footer_contract(target_contract,parts)
-                    result["target_footer_contract"]=footer_contract
                     top,bottom=target_contract["top_margin_pt"],target_contract["bottom_margin_pt"]
                     sid=row["toc_scope"]["scope_id"]
                     scope=scopes[sid]
@@ -872,41 +886,64 @@ def audit_toc_folios(docx: Path, pdf: Path):
                          and unique_rect[1]>=top and unique_rect[3]<=document[page_index].rect.height-bottom,
                          "toc_target_section_geometry_mismatch")
                     target, target_rect=targets[0]
-                    result.update(target_physical_page=target+1,target_rect=target_rect)
+                    result.update(target_physical_page=target+1,target_rect=target_rect,
+                                  target_viewer_label=document[target].get_label() or None)
                     for page_index,section_index in ((origin,row["source_section_index"]),(target,row["target_section_index"])):
                         need(page_index not in page_sections or page_sections[page_index]==section_index,
                              "toc_pdf_section_mapping_conflict")
                         page_sections[page_index]=section_index
                     visible_ink_region(document[target],target_rect)
-                    page=document[origin]
-                    # Include each annotation hitting actual source row words; links must
-                    # cover all title/folio text (unlinked dot leaders are permitted).
-                    links=[]
-                    for link_index,link in enumerate(page.get_links()):
-                        if any(_inside(list(link["from"]),((w[0]+w[2])/2,(w[1]+w[3])/2),0) for w in words):
-                            need((origin,link_index) not in used_links,"toc_pdf_goto_reused_by_rows")
-                            used_links.add((origin,link_index))
-                            links.append(link)
-                    need(links and all(link["kind"]==fitz.LINK_GOTO and link.get("page")==target
-                                       and "to" in link and _inside(target_rect,link["to"]) for link in links),
-                         "toc_pdf_goto_target_unresolved")
-                    relevant=[w for w in words if not re.fullmatch(r"[.…]+",w[4])]
-                    need(all(any(_inside(list(link["from"]),((w[0]+w[2])/2,(w[1]+w[3])/2),0) for link in links)
-                             for w in relevant), "toc_pdf_goto_row_coverage_unresolved")
-                    result["goto_annotations"]=[{"rect":list(link["from"]),"point":list(link["to"])} for link in links]
-                    destination=document[target]
-                    foot=[w[4] for w in destination.get_text("words")
-                          if w[1]>=destination.rect.height-bottom]
-                    need(len(foot)==1 and folio(foot[0]),"toc_target_visible_footer_unresolved")
-                    visible_ink_region(destination,(0,destination.rect.height-bottom,destination.rect.width,destination.rect.height))
-                    result["target_footer"]=foot[0]
-                    fmt=footer_contract["number_format"]
-                    need((fmt=="decimal" and foot[0].isdigit()) or
-                         (fmt=="upperRoman" and foot[0].isupper()) or
-                         (fmt=="lowerRoman" and foot[0].islower()),"toc_footer_visible_format_mismatch")
-                    need(printed==row["cached_folio"],"toc_printed_cache_mismatch")
-                    need(printed==foot[0],"toc_visible_footer_mismatch")
-                    result["status"]="verified"
+                    # The target title is independently located. A bad GoTo cannot decide
+                    # whether the printed number agrees with that title's visible footer.
+                    try:
+                        page=document[origin]
+                        # Include each annotation hitting actual source row words; links must
+                        # cover all title/folio text (unlinked dot leaders are permitted).
+                        links=[]
+                        for link_index,link in enumerate(page.get_links()):
+                            if any(_inside(list(link["from"]),((w[0]+w[2])/2,(w[1]+w[3])/2),0) for w in words):
+                                need((origin,link_index) not in used_links,"toc_pdf_goto_reused_by_rows")
+                                used_links.add((origin,link_index))
+                                links.append(link)
+                        annotations=[]
+                        for link in links:
+                            local=link["kind"]==fitz.LINK_GOTO
+                            page_no=link.get("page",-1) if local else -1
+                            point=link.get("to") if local else None
+                            valid=isinstance(point,fitz.Point) and all(math.isfinite(v) for v in point)
+                            annotations.append({"rect":list(link["from"]),"point":list(point) if valid else None,
+                                                "target_physical_page":page_no+1 if 0<=page_no<len(document) else None,
+                                                "inside_target_title":page_no==target and valid and _inside(target_rect,point)})
+                        result["goto_annotations"]=annotations
+                        need(annotations and all(a["inside_target_title"] for a in annotations),
+                             "toc_pdf_goto_target_unresolved")
+                        relevant=[w for w in words if not re.fullmatch(r"[.…]+",w[4])]
+                        need(all(any(_inside(list(link["from"]),((w[0]+w[2])/2,(w[1]+w[3])/2),0) for link in links)
+                                 for w in relevant), "toc_pdf_goto_row_coverage_unresolved")
+                        result["goto_status"]="verified"
+                    except Unresolved as exc:
+                        result["goto_status"]="hold"
+                        out["findings"].append({"code":str(exc),"anchor":row["anchor"]})
+                    try:
+                        footer_contract=target_footer_contract(target_contract,parts)
+                        result["target_footer_contract"]=footer_contract
+                        destination=document[target]
+                        foot=[w[4] for w in destination.get_text("words")
+                              if w[1]>=destination.rect.height-bottom]
+                        need(len(foot)==1 and folio(foot[0]),"toc_target_visible_footer_unresolved")
+                        visible_ink_region(destination,(0,destination.rect.height-bottom,destination.rect.width,destination.rect.height))
+                        result["target_footer"]=foot[0]
+                        fmt=footer_contract["number_format"]
+                        need((fmt=="decimal" and foot[0].isdigit()) or
+                             (fmt=="upperRoman" and foot[0].isupper()) or
+                             (fmt=="lowerRoman" and foot[0].islower()),"toc_footer_visible_format_mismatch")
+                        need(printed==row["cached_folio"],"toc_printed_cache_mismatch")
+                        need(printed==foot[0],"toc_visible_footer_mismatch")
+                        result["folio_status"]="verified"
+                    except Unresolved as exc:
+                        result["folio_status"]="hold"
+                        out["findings"].append({"code":str(exc),"anchor":row["anchor"]})
+                    result["status"]="verified" if result["goto_status"]==result["folio_status"]=="verified" else "hold"
                 except Unresolved as exc:
                     result["status"]="hold"
                     out["findings"].append({"code":str(exc),"anchor":row["anchor"]})

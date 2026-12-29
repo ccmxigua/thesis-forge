@@ -27,6 +27,28 @@ independently evidenced exports of the same final DOCX. If the available
 online route cannot supply the required evidence, report formal release as
 held and retain the scoped findings.
 
+## Review route
+
+For a private, authorized web review, use the original document. In Word for
+the web open Navigation → Headings (导航 → 标题). In WPS Docs choose View →
+Outline (视图 → 大纲). Check the destination body heading and adjacent text
+in the actual editor. Do not trigger an automatic TOC rebuild for navigation.
+Only if a title-only TOC is explicitly needed, use a distinct private review
+copy and retain the original untouched. Keep that copy and its receipts out
+of formal delivery. Never flatten STYLEREF or alter math for this route.
+
+```sh
+python scripts/dual_native_release.py review-route final.docx --out web-plan.json
+```
+
+The command reads local files and writes a new private JSON plan. Source
+outline candidates are hints for visible heading checks. No upload, edit,
+refresh, export or signing occurs. Keep successful single-section controls
+and earlier web failures separate, including live display, reopen, ranged
+output and full-document results. An outline success proves only that
+navigation action. Record school and degree rules independently of the
+chosen review tool.
+
 ## Freeze and render
 
 Choose the Word route before opening the document. Step 1 below describes
@@ -79,6 +101,65 @@ Repeat preparation and the loopback visual review with the signed Word report,
 Word PDF, independent Word page map, and a fresh Word review directory. The WPS
 descriptor supplies file bindings for visual review. Native origin and
 release eligibility are checked separately by the signed observation gate.
+
+## Desktop witness worksheet
+
+For each frozen pair, after generating its capture request and render report,
+prepare a separate worksheet. Substitute Word's own files on its run.
+
+```sh
+python scripts/dual_native_release.py review-route final.docx \
+  --pdf wps.pdf --capture-request wps-capture.json \
+  --render-report wps-render.json --format-spec format-spec.json \
+  --out wps-worksheet.json
+```
+
+Check the one-based physical page, actual printed TOC text, visible footer
+and internal PDF GoTo target independently. Inspect the landing point against
+the exact heading box even when the page is correct. The optional viewer
+label comes from PDF page labels. It can be absent or disagree with the
+printed number. Changing it repairs neither print nor navigation. Check
+Roman front matter, each declared numbering restart, headings near sheet
+boundaries, multi-character folios, continuation pages and chapter changes.
+Page facts contain unconfirmed bottom-of-sheet text candidates. The TOC
+check uses the independently located target title and bounded footer region.
+It retains separate folio and link findings. A suppressed-number TOC (`\n`)
+or a locked TOC, PAGEREF or target PAGE field holds even with matching
+saved results. Preserve the failing version without unlocking it.
+
+A binding or mechanical failure exits 2. A mechanically blocked worksheet
+retains the measured findings without an observation template. Exit 0 for
+planning means the plan was written. Its formal status remains HOLD, even
+when the mechanical checks agree. Keep the plan private with its bound pair.
+
+In each applicable editor's observation add `editor_interaction` using the
+blank `editor_interaction_template`. Record only what the witness observed.
+The signed receipt must bind that editor's capture ID. Existing receipts
+missing these observations cannot establish this release. Retain the originals.
+
+* Set `scope` to `desktop_full_document` only for a full desktop export.
+  Record the actual `saved_docx_sha256`, `reopened_docx_sha256` and
+  `pdf_sha256`. The saved hash is the existing frozen final file.
+  Open it, inspect, close and reopen the same file through the editor. Set
+  `closed_and_reopened` to true only after checking the reopened bytes.
+  Close WPS without re-saving. If any source bytes change, discard the
+  pairing and restart for both editors.
+* Record `active` under each applicable `fields_after_reopen` entry only
+  after checking the preserved TOC, target PAGE and STYLEREF fields.
+  In `headers`, use the actual `opened` and `reopened` chapter-header text
+  for every indicated physical page. Check both sides of a chapter change.
+  This establishes no live update during a title edit.
+* For each reopened `toc` anchor record the physical source page, displayed
+  title and folio verbatim. Test `title` and `folio_center` independently.
+  For several characters also check every `folio_char_1`, `folio_char_2`,
+  and so on. Return to the same row for each direct first attempt.
+  Record the actual `gesture` (`click`, `ctrl_click` or `cmd_click`),
+  destination title, physical page and visible footer for each zone.
+  Retain pre-click and destination screenshots in the private case record.
+  Keep misses, retries and conflicting evidence. An outline jump, a hit on
+  the edge, an open link card or a PDF click cannot fill a missing result.
+  Never transcribe predicted values as observations. Keep missing checks
+  blank and the observation pending until resolved.
 
 ## Record observations and release
 

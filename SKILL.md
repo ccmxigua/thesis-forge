@@ -312,9 +312,14 @@ substitution. Neither fallback supplies a native or release PASS.
 Before an explicitly requested WPS whole-table refresh of an existing or
 imported editable DOCX, check for shared automatic TOC and independent
 reference targets using the [source-first shared-anchor preflight](docs/pre-native-toc-anchor-separation.md).
-Do not interpret an unsupported or incomplete inventory as absence. If the
-source is strictly eligible and the owner authorizes an isolated candidate,
-assign distinct automatic-only targets while preserving independent fields;
+Do not interpret an unsupported or incomplete inventory as absence. If an
+independent consumer uses a conventional automatic bookmark name, use the
+[bounded persistent-heading preflight](docs/pre-native-persistent-heading-references.md)
+first: retain the automatic TOC unchanged and assign a distinct persistent title
+anchor to the independent consumer, only with a proven literal source binding.
+The existing separation route applies to the supported nonautomatic independent
+names and assigns distinct automatic-only targets while preserving independent fields.
+For either route, create an isolated candidate only with owner authorization;
 then require the actual native whole-table update, save/reopen and link/PDF
 checks. Never relax the existing native gates, write restrictions or school
 numbering contract.

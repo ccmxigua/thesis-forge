@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.32-candidate-r47-budget-renewal",
+  "version": "1.0.4-rc.33-candidate-r48-persistent-heading-refs",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -444,6 +444,9 @@
     "tests/test_post_native_bookmark_candidate.py",
     "docs/post-native-bookmark-recovery.md",
     "scripts/pre_native_toc_anchor_separation.py",
+    "scripts/pre_native_persistent_heading_refs.py",
+    "tests/test_pre_native_persistent_heading_refs.py",
+    "docs/pre-native-persistent-heading-references.md",
     "tests/test_pre_native_toc_anchor_separation.py",
     "scripts/post_native_body_ref_cache_candidate.py",
     "tests/test_post_native_body_ref_cache_candidate.py",
@@ -492,6 +495,7 @@
     "section_story_diagnostic": "scripts/section_story_diagnostic.py",
     "post_native_bookmark_candidate": "scripts/post_native_bookmark_candidate.py",
     "pre_native_toc_anchor_separation": "scripts/pre_native_toc_anchor_separation.py",
+    "pre_native_persistent_heading_refs": "scripts/pre_native_persistent_heading_refs.py",
     "post_native_body_ref_cache_candidate": "scripts/post_native_body_ref_cache_candidate.py",
     "toc_end_control_alias_diagnostic": "scripts/toc_end_control_alias_diagnostic.py",
     "toc_paragraph_start_diagnostic": "scripts/toc_paragraph_start_diagnostic.py",

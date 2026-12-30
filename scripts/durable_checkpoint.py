@@ -425,6 +425,9 @@ def protect(*,case_root,store,campaign,work_dir,runtime_archive,campaign_id,run_
     with _locked(camp) as lp:
         check(not os.path.lexists(camp/MARK),'campaign_already_protected')
         ledger=lp.read_bytes();check(digest(ledger)==ledger_sha256,'ledger_pin_mismatch')
+        from validation_budget_extension import HEAD, SCHEMA
+        check(not os.path.lexists(camp/HEAD) and strict_json_loads(ledger.decode()).get('schema_version')!=SCHEMA,
+              'diagnostic_renewal_cannot_enter_protected_checkpoint')
         if checkpoint_mode:
             from manual_drive_checkpoint import MODE, before_publish
             check(checkpoint_mode==MODE,'unsupported_checkpoint_mode')

@@ -173,8 +173,11 @@ def inspect_readiness(*, root: Path, manifest_sha256: str, campaign: Path,
                     # compatibility decision and any validation budget semantics.
                     try:
                         budget = read_budget(campaign)
-                    except (ValueError, TypeError, KeyError, OSError, UnicodeError):
-                        if raw.get('schema_version') != 'thesis-validation-budget/v1':
+                    except (ValueError, TypeError, KeyError, OSError, UnicodeError) as exc:
+                        if str(exc)=='diagnostic_renewal_not_production_budget':
+                            block('diagnostic_budget_not_production',
+                                  'Renewed single-host diagnostic slots cannot authorize production preparation or release. Preserve this campaign and do not reset it.')
+                        elif raw.get('schema_version') != 'thesis-validation-budget/v1':
                             block('campaign_schema_unsupported',
                                   'Recover the reviewed runtime that supports this exact ledger version; '
                                   'do not convert, reset or drop previously charged operations.')

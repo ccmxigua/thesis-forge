@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.31-candidate-r46-wps-review",
+  "version": "1.0.4-rc.32-candidate-r47-budget-renewal",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -286,6 +286,9 @@
     "scripts/validate_artifact.py",
     "redteam/extract_docx.py",
     "scripts/validation_budget.py",
+    "scripts/validation_budget_extension.py",
+    "tests/test_validation_budget_extension.py",
+    "docs/validation-budget-renewal.md",
     "scripts/visible_instance_format.py",
     "scripts/visual_page_review.py",
     "scripts/visual_page_review_human.py",

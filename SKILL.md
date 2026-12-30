@@ -476,7 +476,10 @@ Before interpreting semantic packets or diagnosing source/merge failures, read
 source-reference, scoped repair, review-draft and formal release contracts.
 Read the native-adapter sections only for explicit legacy opt-in; ordinary
 current-conversation execution must not launch those CLIs. A previous benchmark
-budget never grants a new campaign or a new current-session validation budget.
+budget never grants a new campaign or a new current-session validation budget. A new explicit owner decision may renew exact
+slots of a retained unprotected anonymous diagnostic campaign, only through
+[the budget renewal contract](docs/validation-budget-renewal.md). Diagnostic
+renewal is not native formal acceptance or a protected checkpoint renewal.
 
 ## Evidence handoff formats
 

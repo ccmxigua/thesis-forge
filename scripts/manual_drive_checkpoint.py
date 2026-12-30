@@ -95,6 +95,9 @@ def pending_ops(ledger):
 
 
 def classify(previous, current, *, fresh=False, takeover=False):
+    from validation_budget_extension import SCHEMA
+    ensure(current.get('schema_version')!=SCHEMA and (previous is None or previous.get('schema_version')!=SCHEMA),
+           'diagnostic_renewal_cannot_enter_manual_checkpoint')
     if previous is None:
         ensure(fresh and not current['operations'], 'manual_start_requires_new_unused_campaign')
         return 'HEAD', None

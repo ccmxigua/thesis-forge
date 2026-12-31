@@ -37,7 +37,23 @@ Support is intentionally conservative: a complete canonical OPC package with
 one plain nested automatic TOC, or its exact gallery-defined `Table of
 Contents` SDT wrapper, and visible complete single-run heading targets.
 Resolve by existing exact bookmark identity and its structural heading,
-not by guessing matching title text. Every title must be unique in the main
+not by guessing matching title text. Ordinary inert main-body tables, including
+cover metadata tables, body data tables, merged cells and nested plain tables,
+may appear outside field envelopes. Their structure and property subtrees must
+match finite supported layout grammars, known property attributes with explicit value grammars, valid grid
+widths, positive horizontal spans and consistent per-row coverage. Vertical
+merge continuations need a matching preceding span and cannot conceal text.
+All three explicit default paragraph, character and table styles must be
+present; every effective style chain used by the table must be bound, ordinary,
+visible, and neither a heading nor TOC selection. Inherited grid-before/after,
+grid spans and merge flags HOLD rather than being mistaken for direct geometry. Unknown or conditional styles/attributes, raw unmapped
+character data, section breaks, fields, hyperlinks, bookmark markers,
+objects, and relationship-bearing payloads HOLD. The table cannot be a heading/reference target or an independent
+reference source; a table paragraph with the same text as a target is still
+an ambiguity and HOLDs. Every table is explicitly compared before and after,
+and the existing inverse byte proof still holds. This is intentionally not
+support for arbitrary documents with image/OLE/package extensions, fields
+inside tables, or arbitrary malformed OOXML. Every title must be unique in the main
 body, and successive TOC destinations must be strictly increasing in actual
 body order (several headings may share one printed page). Duplicate title
 text or reordered destinations HOLD; equal cache labels do not relax this. An explicit body `w:hyperlink/@w:anchor`

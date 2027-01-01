@@ -200,3 +200,49 @@ python examples/scoped_template_profile_demo.py /absolute/new-demo-directory
 
 Run the two printed commands and compare receipts. These profiles are fictional
 regression configurations, not university requirements or native acceptance.
+
+### Explicit fixed-region gap normalization (diagnostic candidate only)
+
+A fixed-region overflow is not permission to remove blank paragraphs or
+shrink the visible font. Where the caller's independently interpreted
+requirements explicitly permit adjustment of an existing whitespace gap,
+a source-bound rule may set `fixed_region_gap` alongside its ordinary
+visible paragraph role. This is a separate action from `spacer` (which
+only inserts missing paragraphs). For example:
+
+~~~json
+{
+  "side": "before",
+  "boundary_sha256": "<exclusive canonical XML SHA-256 of the outer adjacent paragraph or ordinary table>",
+  "expected_paragraph_sha256": [
+    "<exclusive canonical XML SHA-256 of the first existing blank paragraph in document order>",
+    "<exclusive canonical XML SHA-256 of the second existing blank paragraph in document order>"
+  ],
+  "line_height_pt": 12,
+  "disable_snap_to_grid": true
+}
+~~~
+
+The number above is a synthetic illustration, not a default or a
+recommendation for any real cover. The profile requires the exact input
+SHA-256 and uniquely selected, visible top-level anchor as usual. The
+whole contiguous gap and its outer boundary must match, including their
+order; a shorter or longer gap is not accepted. The adapter never crosses
+a section boundary or an explicit page/column break, or rewrites an
+unrecognized table. Nonempty text (including whitespace), fields, objects,
+bookmarks, comments, revisions, protected ranges, inherited/direct flow
+breaks, list numbering, paragraph borders, shading, frames, and outline
+formatting block the normalization. The gap's existing paragraph count,
+text/run content, direct font declarations, page geometry, and neighboring
+table and anchor are preserved by the gap action. Independently declared
+anchor font or paragraph properties still apply as before. Only the selected
+blank paragraphs' exact line height and paragraph grid snapping change.
+
+`normalized_gap` in the receipt lists the source locators and exact
+before/after markup digests. As with other scoped actions, this can only
+produce a review candidate. It neither chooses an acceptable height,
+asserts that the entire fixed region fits, consumes a real render budget,
+nor grants Word/WPS or school-format approval. Confirm the candidate's
+same-page region and all subsequent pagination and links against fresh,
+appropriately authorized native evidence, and never transfer a prior
+reader-click receipt to a revised file.

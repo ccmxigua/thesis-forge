@@ -114,6 +114,10 @@ def validate_profile(profile):
                 raise ValueError('cover date requires a source zero character and a Chinese date font')
         elif 'chinese_year_zero' in rule or 'cover_date_template' in rule:
             raise ValueError('Chinese year zero requires an explicit cover date role')
+        if 'fixed_region_gap' in rule and any(k in rule for k in (
+                'header', 'table', 'keyword', 'terminal', 'spacer',
+                'display_prefix', 'boundary_edit_policy')):
+            raise ValueError('fixed-region gap requires an independent plain paragraph role')
         if 'boundary_edit_policy' in rule and (
                 sum(k in rule for k in ('display_prefix','terminal')) != 1 or any(
                     k in rule for k in ('header','table','spacer','keyword'))):
@@ -639,6 +643,131 @@ def _spacers(paragraph, config, doc):
     return result
 
 
+def _gap_active_break(paragraph):
+    """Resolve direct, inherited and doc-default flow flags conservatively."""
+    if any(br.get(W+'type') in {'page','column'} for br in paragraph._p.iter(W+'br')):
+        return True
+    defaults = paragraph.part.document.styles.element.findall(
+        W+'docDefaults/'+W+'pPrDefault/'+W+'pPr')
+    if len(defaults) > 1:
+        raise Unhandled('multiple fixed-gap paragraph defaults')
+    for attr, xmlname in (('page_break_before','pageBreakBefore'),
+                          ('keep_with_next','keepNext'),
+                          ('keep_together','keepLines')):
+        direct = paragraph._p.find(W+'pPr')
+        if direct is not None and len(direct.findall(W+xmlname)) > 1:
+            raise Unhandled('duplicate fixed-gap flow flags')
+        value = getattr(paragraph.paragraph_format, attr)
+        style = paragraph.style
+        seen = set()
+        while value is None and style is not None:
+            if style.style_id in seen:
+                raise Unhandled('fixed gap style flow cycle')
+            seen.add(style.style_id)
+            ppr = style.element.find(W+'pPr')
+            if ppr is not None and len(ppr.findall(W+xmlname)) > 1:
+                raise Unhandled('duplicate style fixed-gap flow flags')
+            value = getattr(style.paragraph_format, attr)
+            style = style.base_style
+        if value is None and defaults:
+            flags = defaults[0].findall(W+xmlname)
+            if len(flags) > 1:
+                raise Unhandled('duplicate default fixed-gap flow flags')
+            if flags:
+                value = _on_off(flags[0].get(W+'val'), default=True,
+                                label='default fixed-gap flow flag')
+        if value is True:
+            return True
+    return False
+
+def _gap_has_visible_layout(paragraph):
+    """A blank list item, frame, paint, border or outline is not just whitespace."""
+    props = [paragraph._p.find(W+'pPr')]
+    style = paragraph.style
+    seen = set()
+    while style is not None:
+        if style.style_id in seen:
+            raise Unhandled('fixed-gap style cycle')
+        seen.add(style.style_id)
+        props.append(style.element.find(W+'pPr'))
+        style = style.base_style
+    props.extend(paragraph.part.document.styles.element.findall(
+        W+'docDefaults/'+W+'pPrDefault/'+W+'pPr'))
+    return any(ppr is not None and any(ppr.find(W+name) is not None for name in
+               ('numPr','pBdr','shd','framePr','outlineLvl')) for ppr in props)
+
+
+def _fixed_region_gap(doc, anchor, cfg):
+    """Stage exact line-height changes to explicitly bound existing blank paragraphs.
+
+    This changes only line/lineRule and snapToGrid of verified placeholders.
+    It does not infer the page budget or elasticity of any particular template.
+    """
+    body = doc._element.body
+    p = anchor._p
+    _guard(anchor, disruptive=True)
+    if p.getparent() is not body or not text(p).strip() or _gap_active_break(anchor):
+        raise Unhandled('fixed gap anchor must be a visible top-level nonbreaking paragraph')
+    before = cfg['side'] == 'before'
+    adjacent = p.getprevious() if before else p.getnext()
+    nodes = []
+    while adjacent is not None and adjacent.tag == W+'p' and not text(adjacent).strip():
+        nodes.append(adjacent)
+        adjacent = adjacent.getprevious() if before else adjacent.getnext()
+    if before:
+        nodes.reverse()
+    if (adjacent is None or adjacent.tag not in {W+'p', W+'tbl'} or
+            adjacent.getparent() is not body or _digest(adjacent) != cfg['boundary_sha256']):
+        raise Unhandled('fixed gap boundary identity unresolved')
+    if adjacent.tag == W+'p':
+        boundary = Paragraph(adjacent, anchor._parent)
+        _guard(boundary, disruptive=True)
+        if not text(adjacent).strip() or _gap_active_break(boundary):
+            raise Unhandled('fixed gap boundary is not an ordinary visible nonbreaking paragraph')
+    else:
+        # A table is a boundary, not an eligible target. A nested or uncertain
+        # structure is not evidence for a flexible gap in the same region.
+        if any(n.tag in SPECIAL or n.tag in BOOKS or n.tag in BLOCKED
+               or n.tag in {W+'sectPr', W+'br', W+'permStart', W+'permEnd'}
+               for n in adjacent.iter()):
+            raise Unhandled('fixed gap table boundary has protected or unresolved semantics')
+    if not nodes or [_digest(n) for n in nodes] != cfg['expected_paragraph_sha256']:
+        raise Unhandled('fixed gap paragraph identities or count differ')
+    changes, observations = [], []
+    for node in nodes:
+        blank = Paragraph(node, anchor._parent)
+        _guard(blank, disruptive=True)
+        # Whitespace characters, empty bookmarks/fields, tabs, revision
+        # markup, explicit breaks and section transitions are not spacers.
+        if (any(c.tag not in {W+'pPr', W+'r'} for c in node) or
+            any(c.tag not in {W+'rPr', W+'t'} for run in node.findall(W+'r') for c in run) or
+            any(t.text not in (None, '') for t in node.iter(W+'t')) or
+            any(n.tag in SPECIAL or n.tag in BOOKS or n.tag in BLOCKED or
+                n.tag in {W+'commentReference', W+'commentRangeStart', W+'commentRangeEnd',
+                          W+'permStart', W+'permEnd', W+'sectPr'} for n in node.iter()) or
+                _gap_active_break(blank) or _gap_has_visible_layout(blank)):
+            raise Unhandled('fixed gap includes a nonempty, protected or breaking paragraph')
+        clone = copy.deepcopy(node)
+        staged = Paragraph(clone, anchor._parent)
+        staged.paragraph_format.line_spacing = Pt(cfg['line_height_pt'])
+        staged.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        ppr = clone.get_or_add_pPr()
+        snap = ppr.find(W+'snapToGrid')
+        if snap is None:
+            # CT_PPr has schema order; insert before spacing rather than append.
+            snap = OxmlElement('w:snapToGrid')
+            ppr.insert_element_before(snap, 'w:spacing', 'w:ind', 'w:contextualSpacing',
+                                      'w:mirrorIndents', 'w:suppressOverlap', 'w:jc',
+                                      'w:textDirection', 'w:textAlignment', 'w:outlineLvl',
+                                      'w:divId', 'w:cnfStyle', 'w:rPr', 'w:sectPr', 'w:pPrChange')
+        snap.set(W+'val', '0')
+        changes.append((node, clone, doc.part))
+        observations.append({'source_locator':_path(node),
+                             'before_sha256':_digest(node), 'after_sha256':_digest(clone),
+                             'exact_line_height_pt':cfg['line_height_pt'], 'snap_to_grid':False})
+    return changes, observations
+
+
 def _section_nodes(doc):
     result = []; owned = []; index = 0
     for node in doc._element.body:
@@ -903,6 +1032,10 @@ def apply_profile(source, profile_path, output, report_path):
                 if pending_text:
                     no_text = {k:v for k,v in rule.items() if k not in {'display_prefix','terminal','boundary_edit_policy'}}
                     baseline = _format_rule(doc, p, no_text)
+            if 'fixed_region_gap' in rule:
+                gap_ops, gap_evidence = _fixed_region_gap(doc, p, rule['fixed_region_gap'])
+                operations.extend(gap_ops)
+                item['normalized_gap'] = gap_evidence
             spacers = _spacers(p, rule['spacer'], doc) if 'spacer' in rule else []
             keys = {target for target, _, _ in operations}
             if keys & effects:

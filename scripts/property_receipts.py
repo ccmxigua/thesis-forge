@@ -100,8 +100,32 @@ def equal(left: Any, right: Any) -> bool:
     return left == right
 
 
+def same_named_multiple(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
+    """Match python-docx's named presets only with both complete measurements."""
+    presets = {"single": 1.0, "one_point_five": 1.5, "double": 2.0}
+    if actual.get("unit") != "multiple" or expected.get("unit") != "multiple":
+        return False
+    a, b = actual.get("type"), expected.get("type")
+    if not (isinstance(a, str) and isinstance(b, str) and (a == "multiple") != (b == "multiple")):
+        return False
+    preset = presets.get(b if a == "multiple" else a)
+    return preset is not None and all(
+        type(item.get("value")) in (int, float) and item["value"] == preset
+        for item in (actual, expected)
+    )
+
+
+def spacing_value_matches(actual: Any, expected: Any) -> bool:
+    # Values from a serialized auto line are rounded to 3 decimal places.
+    # General layout tolerances would accept distinct 1/240-line steps.
+    return (type(actual) in (int, float) and type(expected) in (int, float)
+            and abs(actual - expected) < 1 / 480)
+
+
 def satisfies(property_path: str, actual: Any, expected: Any, *, role: str | None = None) -> bool:
     """Evaluate exact properties and monotone constraint properties."""
+    if property_path == "paragraph.line_spacing.value":
+        return spacing_value_matches(actual, expected)
     if role == "document_structure" and property_path == "required_roles":
         # Required roles assert membership, not an exhaustive document inventory
         # or order. Do not extend this interpretation to other list properties.
@@ -287,6 +311,7 @@ def build_property_receipts(
         )
         scoped_observation_errors: list[str] = []
         scoped_values: dict[str, list[dict[str, Any]]] = {}
+        scoped_named_multiples: set[str] = set()
         scoped_observations: list[dict[str, Any]] = []
         if source_scoped:
             target_locator = "content_instances:" + ",".join(
@@ -362,6 +387,13 @@ def build_property_receipts(
                     verified_bindings.append(binding)
                 if isinstance(instance_actual, dict) and verified_bindings:
                     flattened_actual = flatten(instance_actual)
+                    if ("paragraph.line_spacing.type" in expected
+                            and observation.get("serialized_target_status") == "verified"
+                            and same_named_multiple(
+                                {k: flattened_actual.get("paragraph.line_spacing." + k)
+                                 for k in ("type", "unit", "value")},
+                                properties["paragraph"]["line_spacing"])):
+                        scoped_named_multiples.add(instance_id)
                     for property_path in flatten(properties):
                         if property_path == "text":
                             observed_text = observation.get("text")
@@ -389,6 +421,8 @@ def build_property_receipts(
                 if not property_observations:
                     status = "unverified"
                 elif any(not satisfies(property_path, item["value"], expected_value, role=role)
+                         and not (property_path == "paragraph.line_spacing.type"
+                                  and item["field_instance_id"] in scoped_named_multiples)
                          for item in property_observations):
                     status = "failed"
                 elif scoped_observation_errors or len(property_observations) != len(expected_instance_ids):
@@ -402,6 +436,18 @@ def build_property_receipts(
                     or (property_path != "__requirement__"
                         and property_path not in actual)):
                 status = "unverified"
+            elif property_path == "paragraph.line_spacing.type" and same_named_multiple(
+                {key: actual.get("paragraph.line_spacing." + key) for key in ("type", "unit", "value")},
+                properties["paragraph"]["line_spacing"],
+            ):
+                evidence = role_observability.get(role, {})
+                if any(evidence.get("paragraph.line_spacing." + key, {}).get("observed") is False
+                       for key in ("unit", "value")):
+                    status = "unverified"
+                    status_reason = "line spacing unit or value unobserved"
+                else:
+                    status = "verified"
+                    status_reason = "named preset matches measured multiple and unit"
             elif satisfies(property_path, actual_value, expected_value, role=role):
                 status = "verified"
             else:

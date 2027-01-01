@@ -30,7 +30,7 @@ from native_toc_folio_gate import (
 )
 from toc_refresh import collect_field_ranges, flatten_fields, toc_style_label_kind
 from word_web_header_candidate import parse
-from saved_docx_guard import RESTRICTED_NAMES, inspect_structure
+from saved_docx_guard import RESTRICTED_NAMES, has_literal_base, inspect_structure
 
 
 def digest(data):
@@ -359,6 +359,10 @@ def observe(path, expected, *, title_context=False, pdf_request=None, section_st
             extra["literal_directory_titles"] = titles
         if pdf_request is not None:
             from native_toc_pdf_diagnostic import inspect_pdf
+            if pdf_request.get("layout_risks"):
+                refs = _standalone_bytes(raw, expected, include_markup=True)["references"]
+                pdf_request = {**pdf_request, "layout_references": refs}
+                del pdf_request["layout_risks"]
             extra["pdf_observations"] = inspect_pdf(doc, rows, titles, path, expected, **pdf_request)
     if target_boundaries:
         extra["target_boundaries"] = target_boundary_report(
@@ -422,13 +426,13 @@ def difference(left, right):
 def compare(before, after, *, before_sha, after_sha, title_context=False, after_pdf=None,
             after_pdf_sha=None, pdf_origin=None, post_pdf_docx=None, pdf_body_y_pt=None,
             section_stories=False, target_boundaries=False, refresh_signals=False,
-            signal_control=None, signal_control_sha=None, signal_reopened=None):
+            signal_control=None, signal_control_sha=None, signal_reopened=None, layout_risks=False):
     result = {"protocol": "saved_toc_cache_comparison_v1", "status": "hold", "findings": [],
               "native_verified": False, "submission_ready": False, "whole_refresh_verified": False,
               "interactive_click_verified": False, "printed_folios_verified": False}
     stack = ExitStack()
     expected_errors = (OSError, ValueError, KeyError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError)
-    if refresh_signals:
+    if refresh_signals or layout_risks:
         expected_errors += (AttributeError, TypeError, LookupError, OverflowError, RuntimeError,
                             ET.LxmlError, CompressionError)
     try:
@@ -437,12 +441,17 @@ def compare(before, after, *, before_sha, after_sha, title_context=False, after_
             need(after_pdf is not None and after_pdf_sha is not None, "after_pdf_pair_required")
             pdf_request = dict(after_pdf=after_pdf, after_pdf_sha=after_pdf_sha,
                                pdf_origin=pdf_origin, post_pdf_docx=post_pdf_docx, pdf_body_y_pt=pdf_body_y_pt)
+        if layout_risks:
+            need(pdf_request is not None and pdf_body_y_pt is not None
+                 and pdf_origin in ("print", "export") and post_pdf_docx is not None,
+                 "layout_requires_pdf_bounds_origin_and_copy")
+            pdf_request["layout_risks"] = True
         if signal_control is not None or signal_control_sha is not None:
             need(refresh_signals and signal_control is not None and signal_control_sha is not None,
                  "refresh_signal_control_pair_required")
         need(signal_reopened is None or refresh_signals, "refresh_signals_required")
         held = {}
-        if refresh_signals:
+        if refresh_signals or layout_risks:
             from toc_refresh_signals import capture_revisions, confirm_revisions
             held = capture_revisions(stack, {
                 "before": (before, before_sha), "after": (after, after_sha),
@@ -482,15 +491,16 @@ def compare(before, after, *, before_sha, after_sha, title_context=False, after_
         if title_context:
             result["comparison"]["literal_title_counts"] = {
                 side: len(result[side]["literal_directory_titles"]) for side in ("before", "after")}
-        if refresh_signals:
+        if refresh_signals or layout_risks:
             confirm_revisions(held)
+        if refresh_signals:
             result["comparison"]["refresh_signals"] = signals
         result["status"] = "diagnostic_only"
     except expected_errors as exc:
-        if refresh_signals:
+        if refresh_signals or layout_risks:
             code = str(exc)
             result["findings"].append(code if re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code)
-                                      else "refresh_signal_scope_unresolved")
+                                      else "layout_scope_unresolved" if layout_risks else "refresh_signal_scope_unresolved")
             for key in ("before","after","control","comparison"):
                 result.pop(key, None)
         else:
@@ -512,7 +522,10 @@ def standalone_targets(path, expected):
     Not a renderer or click test. Unsupported complex/scope/syntax is not
     guessed, and URLs in unsupported instructions are never returned.
     """
-    raw = Path(path).read_bytes()
+    return _standalone_bytes(Path(path).read_bytes(), expected, include_markup=False)
+
+
+def _standalone_bytes(raw, expected, *, include_markup):
     need(digest(raw) == expected, "source_sha256_mismatch")
     with ZipFile(BytesIO(raw)) as archive:
         _, restrictions = inspect_structure(archive)
@@ -533,7 +546,18 @@ def standalone_targets(path, expected):
         ends = {mark.get(W+"id"): mark for mark in body.iter(W+"bookmarkEnd")}
         order = {n:i for i,n in enumerate(body.iter())}
 
-        def observe(node, opcode, code, cache, scope_ok, field_kind):
+        if include_markup:
+            from saved_docx_guard import check_literal_defaults, check_literal_paragraph
+            styles = {s.style_id:s for s in doc.styles}
+            ids = [s.get(W+"styleId") for s in doc.styles.element.findall(W+"style")]
+            need(all(ids) and len(set(ids))==len(ids), "standalone_style_ids_unresolved")
+            check_literal_defaults(doc.styles.element, styles)
+            _check_nested_consumers(body, roots)
+            # Neither a position nor a style ID fixes target identity across
+            # a native TOC rebuild. Refuse repeated literal targets per section.
+            occurrences = Counter((mapping[p], text_of(p)) for p in body.findall(W+"p"))
+
+        def observe(node, opcode, code, cache, scope_ok, field_kind, field=None):
             item = {"field_kind":field_kind, "opcode":opcode,
                     "source_field_xpath":node.getroottree().getpath(node),
                     "cache":None, "cache_sha256":digest(cache.encode()), "cache_characters":len(cache),
@@ -541,18 +565,32 @@ def standalone_targets(path, expected):
                     "target_status":"field_scope_unsupported" if not scope_ok else "unsupported_instruction",
                     "target_paragraph_xpath":None, "target_section":None,
                     "target_text_sha256":None}
+            if include_markup:
+                p = ancestor(node, "p")
+                need(scope_ok and p is not None and p.getparent() is body
+                     and has_literal_base(cache), "standalone_consumer_unresolved")
+                check_literal_paragraph(p, styles)
+                _check_standalone_consumer(p, node, field_kind, field)
+                item.update(target_range_text_sha256=None, target_range_offset=None,
+                            target_covers_paragraph_text=None)
             if not scope_ok:
                 return item
-            pattern = _STANDALONE_PAGEREF if opcode == "PAGEREF" else _STANDALONE_HYPERLINK
-            match = pattern.fullmatch(code)
-            if not match:
-                return item
-            anchor = match[1] or match[2]
-            # Narrow local bookmark spelling. Do not treat a URL, path,
-            # whitespace or arbitrary quoted text as a local target name.
+            if field_kind == "markup":
+                anchor = node.get(W+"anchor", "")
+                switch = None
+            else:
+                pattern = _STANDALONE_PAGEREF if opcode == "PAGEREF" else _STANDALONE_HYPERLINK
+                match = pattern.fullmatch(code)
+                if not match:
+                    need(not include_markup, "standalone_instruction_unresolved")
+                    return item
+                anchor = match[1] or match[2]
+                switch = match[3] is not None
+            # Never echo arbitrary quoted targets or unsupported instructions.
             if not re.fullmatch(r"[^\W\d]\w{0,79}", anchor):
+                need(not include_markup, "standalone_anchor_unresolved")
                 return item
-            item.update(cache=cache, anchor=anchor, hyperlink_switch=match[3] is not None)
+            item.update(cache=None if include_markup else cache, anchor=anchor, hyperlink_switch=switch)
             if anchor not in starts:
                 item["target_status"] = ("target_outside_main_body" if anchor in all_names else
                     "case_alias_unresolved" if any(n and n.casefold() == anchor.casefold() for n in all_names)
@@ -565,6 +603,10 @@ def standalone_targets(path, expected):
                     ancestor(end, "p") is not p or order[start] >= order[end] or p not in mapping):
                 item["target_status"] = "target_paragraph_scope_unsupported"
                 return item
+            if include_markup:
+                check_literal_paragraph(p, styles)
+                need(occurrences[mapping[p], text_of(p)] == 1, "standalone_target_text_ambiguous")
+                _literal_body_range(item, p, start, end)
             item.update(target_status="bound", target_paragraph_xpath=p.getroottree().getpath(p),
                         target_section=mapping[p]+1, target_text_sha256=digest(text_of(p).encode()))
             return item
@@ -583,7 +625,7 @@ def standalone_targets(path, expected):
             if f["opcode"] == "HYPERLINK" and not re.search(r"\\l\b", code, re.I):
                 continue
             scope_ok = not f["unsafe"] and not f["children"] and not f["simple_fields"]
-            entries.append(observe(n, f["opcode"], code, "".join(f["cached_text"]), scope_ok, "complex"))
+            entries.append(observe(n, f["opcode"], code, "".join(f["cached_text"]), scope_ok, "complex", field=f))
         for n in body.iter(W+"fldSimple"):
             if n in nested_simple or next(n.iterancestors(W+"fldSimple", W+"hyperlink"), None) is not None:
                 continue
@@ -593,31 +635,196 @@ def standalone_targets(path, expected):
                 continue
             scope_ok = not any(True for _ in n.iterdescendants(W+"fldSimple", W+"fldChar", W+"hyperlink"))
             entries.append(observe(n, match[1].upper(), code, text_of(n), scope_ok, "simple"))
+        if include_markup:
+            for n in _local_body_markup(body, roots, order):
+                entries.append(observe(n, "HYPERLINK", None, text_of(n), True, "markup"))
         # Keep document order for the report, but never pair across revisions
         # by that order. Counts below require the same explicit anchor name.
         position = {n.getroottree().getpath(n):i for n,i in order.items()
-                    if n.tag in {W+"fldChar", W+"fldSimple"}}
+                    if n.tag in {W+"fldChar", W+"fldSimple"} or include_markup and n.tag==W+"hyperlink"}
         entries.sort(key=lambda row:position[row["source_field_xpath"]])
         return {"sha256":expected, "bytes":len(raw), "references":entries,
                 "target_status_counts":dict(sorted(Counter(x["target_status"] for x in entries).items())),
                 "write_restriction_markers":restrictions}
 
 
-def compare_standalone_targets(before, after, *, before_sha, after_sha):
+_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+_LITERAL = "standalone_nonliteral_run"
+
+
+def _run_payload(run):
+    need(run.tag == W+"r", _LITERAL)
+    tokens = list(run)
+    if tokens and tokens[0].tag == W+"rPr":
+        tokens = tokens[1:]
+    need(tokens and len(run.findall(W+"lastRenderedPageBreak")) <= 1, _LITERAL)
+    for token in tokens:
+        need(not len(token), _LITERAL)
+        if token.tag in (W+"t", W+"instrText"):
+            need(set(token.attrib) <= {_SPACE}
+                 and token.get(_SPACE, "default") in ("preserve", "default"), _LITERAL)
+        elif token.tag == W+"lastRenderedPageBreak":
+            # A cached marker has no content and may not stand in for text.
+            following = token.getnext()
+            need(not token.attrib and token.text is None and following is not None
+                 and following.tag == W+"t" and has_literal_base(following.text), _LITERAL)
+        else:
+            need(token.tag == W+"fldChar", _LITERAL)
+    return tokens
+
+
+def _plain_text_runs(runs):
+    """Native saves split runs and can insert non-printing pagination markers."""
+    for run in runs:
+        need(all(t.tag in {W+"t", W+"lastRenderedPageBreak"} for t in _run_payload(run)),
+             _LITERAL)
+
+
+def _is_local_code(code):
+    return re.match(r"^PAGEREF\b", code, re.I) or (
+        re.match(r"^HYPERLINK\b", code, re.I) and re.search(r"\\l\b", code, re.I))
+
+
+def _check_nested_consumers(body, roots):
+    """Do not silently drop local fields wrapped in a non-TOC field or link."""
+    reason = "standalone_nested_consumer"
+    for root in roots:
+        if root["opcode"] == "TOC":
+            continue
+        for f in flatten_fields([root]):
+            if _is_local_code(instruction(f)):
+                need(f is root and next(f["begin"].iterancestors(
+                     W+"fldSimple", W+"hyperlink"), None) is None, reason)
+            for n in f["simple_fields"]:
+                need(not _is_local_code(n.get(W+"instr", "").strip()), reason)
+    for n in body.iter(W+"fldSimple"):
+        if _is_local_code(n.get(W+"instr", "").strip()):
+            need(next(n.iterancestors(W+"fldSimple", W+"hyperlink"), None) is None, reason)
+
+
+def _check_standalone_consumer(p, node, kind, f):
+    reason = "standalone_consumer_unresolved"
+    if kind == "markup":
+        need(node.getparent() is p and set(node.attrib) <= {W+"anchor", W+"history"}
+             and node.get(W+"history", "1").lower() in ("0", "1", "true", "false", "on", "off"),
+             reason)
+        _plain_text_runs(node)
+        return
+
+    def flags(n, attribute):
+        need(set(n.attrib) <= {W+attribute, W+"fldLock", W+"dirty"}
+             and all(n.get(W+key, "0").lower() in ("0", "false", "off")
+                     for key in ("fldLock", "dirty")), reason)
+
+    if kind == "simple":
+        need(node.getparent() is p, reason)
+        flags(node, "instr")
+        _plain_text_runs(node)
+        return
+    # Require a complete literal field made from direct sibling runs in one
+    # paragraph. No intervening result objects or instruction-like cache text.
+    begin, sep, end = f["begin"], f["separator"], f["end"]
+    for token in (begin, sep, end):
+        flags(token, "fldCharType")
+        need(token.getparent().getparent() is p, reason)
+    first, last = p.index(begin.getparent()), p.index(end.getparent())
+    tokens = [t for run in p[first:last+1] for t in _run_payload(run)]
+    prefix = [begin, *f["instruction_nodes"], sep]
+    need(tokens[:len(prefix)] == prefix and tokens[-1] is end
+         and all(t.tag in {W+"t", W+"lastRenderedPageBreak"}
+                 for t in tokens[len(prefix):-1]), reason)
+
+
+def _literal_body_range(item, p, start, end):
+    """Compare literal range text even when it covers only part of a paragraph."""
+    need(start.getparent() is p and end.getparent() is p
+         and all(x.tag in {W+"pPr", W+"r", W+"bookmarkStart", W+"bookmarkEnd"} for x in p)
+         and all(not len(x) and set(x.attrib)==({W+"id",W+"name"} if x.tag==W+"bookmarkStart"
+                 else {W+"id"}) for x in p.iter(W+"bookmarkStart",W+"bookmarkEnd")),
+         "standalone_target_range_unresolved")
+    _plain_text_runs(p.findall(W+"r"))
+    literal = "".join(text_of(n) for n in list(p)[p.index(start)+1:p.index(end)] if n.tag==W+"r")
+    need(has_literal_base(literal), "standalone_target_range_empty")
+    offset = sum(len(text_of(n)) for n in list(p)[:p.index(start)] if n.tag == W+"r")
+    item.update(target_range_text_sha256=digest(literal.encode()), target_range_offset=offset,
+                target_covers_paragraph_text=literal == text_of(p))
+
+
+def _local_body_markup(body, roots, order):
+    """Select complete local markup outside complex field envelopes, never TOC rows."""
+    # Iterate roots and hyperlinks in document order, avoiding N*M field scans.
+    fields = iter(roots)
+    current = next(fields, None)
+    for n in body.iter(W+"hyperlink"):
+        if W+"anchor" not in n.attrib:
+            continue  # External-only links are not local targets.
+        lo,hi = order[n], max(order[x] for x in n.iter())
+        while current is not None and order[current["end"]] < lo:
+            current = next(fields, None)
+        if current is not None and order[current["begin"]] <= hi:
+            need(current["opcode"]=="TOC" and not current["unsafe"]
+                 and order[current["separator"]] < lo <= hi < order[current["end"]],
+                 "standalone_markup_intersects_field")
+            continue
+        yield n
+
+
+def _bound_groups(left, right):
+    """Report counts by literal identities. Do not pair positional consumers."""
+    keys = ("opcode", "anchor", "cache_sha256", "target_text_sha256", "target_range_text_sha256",
+            "target_range_offset", "target_covers_paragraph_text", "target_section")
+
+    def group(side):
+        grouped = defaultdict(Counter)
+        for entry in side["references"]:
+            if entry["target_status"] != "bound":
+                continue
+            pageref_h = entry["hyperlink_switch"] if entry["opcode"] == "PAGEREF" else None
+            key = tuple(entry[k] for k in keys) + (pageref_h,)
+            grouped[key][entry["field_kind"]] += 1
+        return grouped
+
+    old, new = group(left), group(right)
+    different, changes = [], []
+    for k in sorted(old.keys() | new.keys()):
+        a, b = old[k], new[k]
+        row = dict(zip((*keys, "pageref_h"), k))
+        row.update(before_kinds=dict(a), after_kinds=dict(b))
+        if sum(a.values()) != sum(b.values()):
+            different.append(row)
+        elif a != b:
+            changes.append(row)
+    return {"different_bound_groups": different, "representation_changes": changes,
+            "grouping_scope": "section, literal target, range offset, result, PAGEREF h and counts only"}
+
+
+def compare_standalone_targets(before, after, *, before_sha, after_sha, include_local_markup=False):
     result = {"protocol":"saved_standalone_reference_diagnostic_v1",
               "scope":"main_document_standalone_local_complex_or_simple_HYPERLINK_and_PAGEREF",
               "status":"hold", "findings":[], "native_verified":False, "submission_ready":False,
               "whole_refresh_verified":False, "interactive_click_verified":False,
               "printed_folios_verified":False}
     try:
-        left = standalone_targets(before, before_sha)
-        right = standalone_targets(after, after_sha)
+        if include_local_markup:
+            from toc_refresh_signals import capture_revisions, confirm_revisions
+            result.update(protocol="saved_standalone_reference_diagnostic_v2",
+                          scope="main_body_literal_local_HYPERLINK_PAGEREF_and_hyperlink_markup")
+            with ExitStack() as stack:
+                snap = capture_revisions(stack, {"before":(before,before_sha), "after":(after,after_sha)})
+                left = _standalone_bytes(snap["before"].raw, before_sha, include_markup=True)
+                right = _standalone_bytes(snap["after"].raw, after_sha, include_markup=True)
+                confirm_revisions(snap)
+        else:
+            left = standalone_targets(before, before_sha)
+            right = standalone_targets(after, after_sha)
         old_bound = Counter(x["anchor"] for x in left["references"] if x["target_status"]=="bound")
         new_missing = Counter(x["anchor"] for x in right["references"] if x["target_status"]=="missing")
+        groups = _bound_groups(left,right) if include_local_markup else {}
         result.update(before=left, after=right, status="diagnostic_only",
-            comparison={"formerly_bound_now_missing":[{"anchor":name,"before_bound_count":old_bound[name],
+            comparison={**groups, "formerly_bound_now_missing":[{"anchor":name,"before_bound_count":old_bound[name],
                 "after_missing_count":new_missing[name]} for name in sorted(old_bound.keys() & new_missing.keys())]})
-    except (OSError, ValueError, KeyError, TypeError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile, ET.XMLSyntaxError, PackageNotFoundError,
+            CompressionError, EOFError, RuntimeError) as exc:
         token = str(exc)
         result["findings"].append(token if re.fullmatch(r"[a-z][a-z0-9_]{0,90}", token)
                                  else "standalone_reference_scope_unresolved")
@@ -632,6 +839,9 @@ def main():
     parser.add_argument("--after-sha256", required=True)
     parser.add_argument("--standalone-targets-only", action="store_true",
                         help="Inventory standalone local field targets, independently of TOC row shape")
+    parser.add_argument("--include-local-markup", action="store_true",
+                        help="Opt into local hyperlink markup in --standalone-targets-only. "
+                             "Requires separate saved copies and explicit SHA-256 pins.")
     parser.add_argument("--refresh-signals", action="store_true",
                         help="Compare saved titles and folios separately across exact local field/link shapes")
     parser.add_argument("--signal-control", type=Path, help="Separate, unedited control for --refresh-signals")
@@ -654,20 +864,26 @@ def main():
     parser.add_argument("--pdf-body-y-pt", type=float, nargs=2, metavar=("TOP", "BOTTOM"),
                         help="Inventory literal PDF lines and lower-band text at measured y coordinates. "
                              "Requires an origin and a separate identical post-PDF download.")
+    parser.add_argument("--layout-risks", action="store_true",
+                        help="Add literal pre-TOC page observations and individual annotation clearances. "
+                             "Requires --pdf-body-y-pt, independent files and pinned revisions.")
     args = parser.parse_args()
+    if args.include_local_markup and not args.standalone_targets_only:
+        parser.error("--include-local-markup requires --standalone-targets-only")
     if args.standalone_targets_only:
-        if any(x for x in (args.refresh_signals, args.signal_reopened, args.signal_control, args.signal_control_sha256,
+        if any(x for x in (args.layout_risks, args.refresh_signals, args.signal_reopened, args.signal_control, args.signal_control_sha256,
                            args.target_boundaries, args.section_stories, args.title_context,
                            args.after_pdf, args.after_pdf_sha256, args.pdf_origin, args.post_pdf_docx, args.pdf_body_y_pt)):
             parser.error("--standalone-targets-only is a separate read-only scope")
         result = compare_standalone_targets(args.before, args.after, before_sha=args.before_sha256,
-                                            after_sha=args.after_sha256)
+                                            after_sha=args.after_sha256, include_local_markup=args.include_local_markup)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 2 if result["status"] == "hold" else 0
     result = compare(args.before, args.after, before_sha=args.before_sha256, after_sha=args.after_sha256,
                      title_context=args.title_context, after_pdf=args.after_pdf,
                      after_pdf_sha=args.after_pdf_sha256, pdf_origin=args.pdf_origin,
                      post_pdf_docx=args.post_pdf_docx, pdf_body_y_pt=args.pdf_body_y_pt,
+                     layout_risks=args.layout_risks,
                      section_stories=args.section_stories, target_boundaries=args.target_boundaries,
                      refresh_signals=args.refresh_signals, signal_control=args.signal_control,
                      signal_control_sha=args.signal_control_sha256, signal_reopened=args.signal_reopened)

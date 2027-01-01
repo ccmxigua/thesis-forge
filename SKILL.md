@@ -46,6 +46,13 @@ and before/after evidence. Use `layout_probes.py` to check line breaks, blank
 space and citation targets. Report template, visual, native release and authorized
 cloud readback results separately. Missing evidence stays visible.
 
+For fixed regions, directory entries and section headers, inspect the
+[saved evidence](docs/bound-format-evidence.md) before native review.
+
+For a linear cover, verify [title and field roles](docs/cover-font-precedence.md)
+on the saved runs. Inspect direct TOC cache declarations separately from
+the serialized level styles. Preserve the evidence for a pending refresh.
+
 For LaTeX conversion, inherited editable DOCX, or recovery across Word/WPS,
 read the [LaTeX-to-Word native workflow](references/latex-to-word-native-workflow.md)
 before preparing a candidate. It covers input provenance, template/font evidence,
@@ -324,6 +331,11 @@ then require the actual native whole-table update, save/reopen and link/PDF
 checks. Never relax the existing native gates, write restrictions or school
 numbering contract.
 
+An [empty cached table break](docs/literal-table-rendered-break.md) can
+accompany a literal run in the bounded preflight. Keep the table intact.
+For a local field converted to hyperlink markup, compare the two saved
+revisions with the [opt-in body inventory](docs/standalone-markup-readback.md).
+
 For an owner-authorized isolated anonymous whole-table-refresh case with
 standalone local references that actually lost their exact targets, see the
 [bounded post-refresh bookmark recovery candidate](docs/post-native-bookmark-recovery.md).
@@ -385,6 +397,9 @@ If print and source page sizes differ, preserve the mismatch. Use a separate
 [page inventory](docs/word-web-post-native-cache-candidates.md#i-independent-page-inventory-for-a-print-or-export)
 with measured PDF bounds and a fresh post-print DOCX to review the actual
 paper layout. Never use those bounds to override a section contract.
+With separate pinned files, use the [layout risk observations](docs/rendered-layout-risks.md)
+to inspect trailing front matter, individual table rows and per-character
+link clearances. Keep nominal boxes, visible ink and actual clicks separate.
 Use the stable REF binding experiment only on approved anonymous controls.
 An explicitly regenerated header cache leaves live title refresh unverified.
 For anonymous pre-TOC controls only, the [chapter STYLEREF experiment](docs/word-web-post-native-cache-candidates.md#h-per-chapter-styleref-control)

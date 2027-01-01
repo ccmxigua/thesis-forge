@@ -162,6 +162,62 @@ def _field_name(instruction: str) -> str:
     return match.group(1).upper() if match else ""
 
 
+def _saved_toc_evidence(stream, document, story_fields, unique_parts):
+    """Count saved rows using only the open package. This cannot attest to pagination."""
+    from types import SimpleNamespace
+    from toc_refresh import collect_field_ranges
+
+    body = document.find(W + "body")
+    named = sum(_field_name(i) == "TOC" for i in _field_instructions(document))
+    if not named and not story_fields and document.find(".//" + W + "instrText") is None:
+        return 0, None
+    # A split opcode can have no single w:instrText containing the whole name.
+    frames, malformed = (collect_field_ranges(SimpleNamespace(_element=SimpleNamespace(body=body)))
+                         if body is not None else ([], ["body_missing"]))
+    roots = [f for f in frames if f["opcode"] == "TOC"]
+    total = story_fields + max(named, len(roots))
+    if not total:
+        return 0, None
+    observed = {"scope": "serialized_rows_only", "status": "unverified", "cached_toc_entries": None,
+                "levels": {}, "format_verified": False, "field_refresh_verified": False,
+                "native_verified": False, "page_numbers_verified": False}
+    if total != 1 or malformed or len(roots) != 1 or not unique_parts:
+        return total, observed
+
+    from docx import Document
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.opc.exceptions import PackageNotFoundError
+    from docx.oxml.exceptions import InvalidXmlError
+    from toc_style_contract import bound_saved_toc
+    from visible_instance_format import collect_visible_instance_format
+
+    try:
+        doc = Document(stream)
+        if (str(doc.part.partname) != "/word/document.xml"
+                or str(doc.part.part_related_by(RT.STYLES).partname) != "/word/styles.xml"):
+            return total, observed
+        saved = bound_saved_toc(doc)
+        if not saved:
+            return total, observed
+        rows = [{"paragraph": p, "toc_result": r, "toc_controls": saved["controls"]}
+                for p, r in zip(saved["entries"], saved["results"], strict=True)]
+        evidence = collect_visible_instance_format(doc, {"toc": rows})["instance_evidence"]["toc"]
+        if (not rows or len(evidence) != len(rows)
+                or any(v.get("reason") or not v["runs"] or v["text"] != r["text"]
+                       for v, r in zip(evidence, saved["results"]))):
+            return total, observed
+        levels = {}
+        for row in saved["results"]:
+            key = str(row["level"])
+            levels[key] = levels.get(key, 0) + 1
+        observed.update(status="bound", cached_toc_entries=len(rows), levels=levels)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, PackageNotFoundError,
+            InvalidXmlError, zipfile.BadZipFile, etree.XMLSyntaxError):
+        # Minimal and unsupported packages can still be inspected by the raw audit.
+        return total, observed
+    return total, observed
+
+
 def _number(value: str) -> int | None:
     value = re.sub(r"\s+", "", value)
     if value.isdigit():
@@ -813,6 +869,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
     package_valid = False
     story_evidence: dict[str, Any] = {}
     field_counts: dict[str, int] = {}
+    saved_toc = None
     section_evidence: list[dict[str, Any]] = []
     all_text_parts: list[tuple[str, str]] = []
     obligation_gate = audit_obligation_submission_gate(
@@ -852,7 +909,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
             ))
 
     try:
-        with zipfile.ZipFile(docx_path) as zf:
+        with docx_path.open("rb") as stream, zipfile.ZipFile(stream) as zf:
             names = set(zf.namelist())
             bad_member = zf.testzip()
             package_valid = bad_member is None
@@ -1022,7 +1079,8 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                     for match in pattern.finditer(text):
                         start = max(0, match.start() - 60)
                         end = min(len(text), match.end() + 60)
-                        matches.append({"part": part, "text": text[start:end].replace("\n", " ")})
+                        matches.append({"part": part, "text": text[start:end].replace("\n", " "),
+                                        "story_text_span": [match.start(), match.end()]})
                         if len(matches) >= 20:
                             break
                     if len(matches) >= 20:
@@ -1030,7 +1088,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                 if matches:
                     issues.append(_issue(
                         f"submission_placeholder_{code}", "critical",
-                        "Submission document contains unconfirmed or template-placeholder content.",
+                        "A possible placeholder was found. Review the exact match in context before submission.",
                         matches,
                     ))
             page_rule = spec.get("page", {}).get("page_number", {}) if isinstance(spec.get("page"), dict) else {}
@@ -1446,20 +1504,15 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
                         {"reference_positions": reference_positions},
                     ))
 
-            toc_fields = field_counts.get("TOC", 0)
-            if toc_fields == 0:
-                # TOC usually lives in document.xml rather than a story part.
-                body_instructions = _field_instructions(document)
-                toc_fields = sum(1 for value in body_instructions if _field_name(value) == "TOC")
-                field_counts["TOC"] = toc_fields
-            toc_style_entries = sum(1 for p in document.xpath("//w:p", namespaces=NS)
-                                    if any((node.get(f"{W}val") or "").upper().startswith("TOC")
-                                           for node in p.xpath("./w:pPr/w:pStyle", namespaces=NS)))
-            if toc_fields and toc_style_entries == 0:
+            toc_fields, saved_toc = _saved_toc_evidence(
+                stream, document, field_counts.get("TOC", 0), package_valid and len(names) == len(zf.namelist()),
+            )
+            field_counts["TOC"] = toc_fields
+            if saved_toc and saved_toc["status"] != "bound":
                 warnings.append(_issue(
                     "toc_cache_not_visible", "render_required",
-                    "TOC field exists, but no cached TOC entry paragraphs are serialized; Word/PDF render verification is required.",
-                    {"toc_fields": toc_fields, "cached_toc_entries": 0},
+                    "The saved TOC range or visible entries could not be bound. Native verification is required.",
+                    {"toc_fields": toc_fields, "cached_toc_entries": None},
                     stage="rendered_output",
                 ))
 
@@ -1560,6 +1613,7 @@ def audit_docx(docx_path: Path, spec: dict[str, Any] | None = None,
             "sections": section_evidence,
             "field_counts": dict(sorted(field_counts.items())),
             "story_parts": story_evidence,
+            **({"saved_toc": saved_toc} if saved_toc else {}),
         },
         "policy": {
             "fail_closed": True,

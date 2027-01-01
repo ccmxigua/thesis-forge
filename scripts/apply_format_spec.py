@@ -41,9 +41,10 @@ from continued_table_acceptance import (
     continuation_geometry_diagnostic, header_flags as continuation_header_flags,
 )
 from document_text_font import apply_document_font, audit_document_font, document_font_safe_roles
+from font_declarations import set_explicit_faces
 from drawing_line_box import effective_line_spacing, inline_drawing_geometry, line_box_assessment
 from source_role_binding import build_source_role_bindings
-from visible_instance_format import collect_visible_instance_format
+from visible_instance_format import collect_visible_instance_format, declared_line_spacing
 from word_text_color import first_fixed_rgb, set_editable_run_rgb, set_fixed_rgb
 from docx_semantics import (
     all_body_paragraphs,
@@ -130,6 +131,8 @@ from property_receipts import (
     build_property_receipts,
     expected_receipt_ids,
     required_role_actuals,
+    same_named_multiple,
+    spacing_value_matches,
     flatten,
 )
 from offline_review_receipt import validate_offline_merge_receipt
@@ -743,8 +746,68 @@ def _generated_cover_block(doc: Document, institution: str) -> list[Paragraph]:
     return paragraphs[start:end + 1]
 
 
+class _CoverOwnershipError(ValueError):
+    """A prior compiler marker is present but the removable range is uncertain."""
+
+
+def _prior_cover_block(
+    doc: Document, institution: str, allowed: set[str],
+    styles: dict[str, str] | None, fields: list[dict[str, Any]] | None,
+) -> list[Paragraph]:
+    """Prove a contiguous, literal compiler block before removing a single node."""
+    markers = [p for p in doc.paragraphs if p.style.name == "Thesis Cover Institution"]
+    if not markers:
+        return []
+    block = _generated_cover_block(doc, institution)
+    body = doc._body._element
+    if len(markers) != 1 or not block or block[0]._p is not body[0]:
+        raise _CoverOwnershipError("missing or ambiguous starting marker or terminal break")
+    for index, p in enumerate(block):
+        if p._p is not body[index] or p.style.name not in allowed:
+            raise _CoverOwnershipError("an intervening item has no generated cover role")
+        if (any(c.tag not in {qn("w:pPr"), qn("w:r")} for c in p._p)
+                or p._p.xpath(".//w:sectPr|.//w:pPrChange|.//w:rPrChange")):
+            raise _CoverOwnershipError("structural content in the prior cover")
+        for run in p.runs:
+            if any(c.tag not in {qn("w:rPr"), qn("w:t"), qn("w:br")} for c in run._r):
+                raise _CoverOwnershipError("non-literal content in the prior cover")
+        breaks = list(p._p.iter(qn("w:br")))
+        if index == len(block) - 1:
+            # The compiler appends an independent final run. A later break
+            # in body text must never stand in for a damaged cover ending.
+            last = p._p[-1]
+            if (len(breaks) != 1 or last.tag != qn("w:r")
+                    or [n for n in last if n.tag != qn("w:rPr")] != breaks):
+                raise _CoverOwnershipError("the final page break is not an isolated terminal run")
+        elif breaks:
+            raise _CoverOwnershipError("unexpected break within the prior cover")
+    if styles is not None and fields is not None:
+        # Values may legitimately have changed since the previous compilation.
+        # Bind old paragraphs by field order, role and compiler-owned prefixes.
+        cursor = 1
+        for field in fields:
+            kind = field["id"] if field["id"] in {"title_zh", "title_en"} else "value"
+            candidates = {styles[kind]}
+            if kind != "value":
+                candidates.add(generated_style("thesis_" + kind))
+            prefix = _cover_field_prefix(field)
+            if cursor < len(block):
+                p = block[cursor]
+                if (p.style.name in candidates and p.text.startswith(prefix)
+                        and (not field["required"] or p.text[len(prefix):].strip())):
+                    cursor += 1
+                    continue
+            if field["required"] or field.get("label_display_policy") == "always":
+                raise _CoverOwnershipError("missing or unexpected required field in the prior cover")
+        if cursor != len(block):
+            raise _CoverOwnershipError("unmatched paragraphs in the prior cover")
+    return block
+
+
 def _remove_generated_cover_block(doc: Document, style_names_to_remove: set[str],
-                                  institution: str) -> int:
+                                  institution: str, *, retired: set[Any] | None = None,
+                                  styles: dict[str, str] | None = None,
+                                  fields: list[dict[str, Any]] | None = None) -> int:
     """Remove only a previously generated cover block.
 
     ``Title`` and ``English Title`` are legitimate source-document styles, so
@@ -754,16 +817,13 @@ def _remove_generated_cover_block(doc: Document, style_names_to_remove: set[str]
     block as the idempotent cleanup scope instead of treating a semantic style
     name as an ownership marker.
     """
-    block = _generated_cover_block(doc, institution)
-    if not block:
-        # A cover without its terminal page break is not a verified generated
-        # block; leave it intact so the missing structural invariant remains
-        # visible to validation rather than being silently rewritten.
-        return 0
+    block = _prior_cover_block(doc, institution, style_names_to_remove, styles, fields)
     removed = 0
     for paragraph in block:
         if paragraph.style.name in style_names_to_remove:
             paragraph._element.getparent().remove(paragraph._element)
+            if retired is not None:
+                retired.add(paragraph._p)
             removed += 1
     return removed
 
@@ -799,14 +859,17 @@ def _cover_field_value(cover: dict[str, Any], metadata: dict[str, Any], field: d
 
 def _cover_field_text(field: dict[str, Any], value: str) -> str | None:
     """Keep label visibility distinct from missing/optional instance values."""
-    if (field.get("id") in {"title_zh", "title_en"}
-            and field.get("label_display_policy", "with_value") != "always"):
-        return value or None
     if not value and field.get("label_display_policy", "with_value") != "always":
         return None
+    return _cover_field_prefix(field) + value
+
+
+def _cover_field_prefix(field: dict[str, Any]) -> str:
+    if (field.get("id") in {"title_zh", "title_en"}
+            and field.get("label_display_policy", "with_value") != "always"):
+        return ""
     label = str(field.get("label", ""))
-    delimiter = "" if label.endswith(("：", ":")) else "："
-    return f"{label}{delimiter}{value}"
+    return label if label.endswith(("：", ":")) else label + "："
 
 
 def _compile_non_public_administration(cover: dict[str, Any], profile: dict[str, Any],
@@ -961,15 +1024,88 @@ def compile_cover_contract(cover: dict[str, Any], profile: dict[str, Any]) -> di
     return contract
 
 
+_LINEAR_COVER_ROLES = frozenset({
+    "thesis_title_zh", "thesis_title_en", "cover_field_label", "cover_field_value",
+})
+
+
+class _CoverSpan(NamedTuple):
+    role: str
+    paragraph: Paragraph
+    text: str
+    start: int
+    end: int
+
+
+def _format_generated_cover_field(
+    paragraph: Paragraph, field: dict[str, Any], text: str,
+    role_specs: dict[str, Any], targets: list[_CoverSpan] | None,
+) -> None:
+    """Use the compiler's exact prefix and value boundary, never search a source paragraph."""
+    value = field["value"]
+    prefix = text[:len(text) - len(value)]
+    title = field["id"] in {"title_zh", "title_en"}
+    value_role = "thesis_" + field["id"] if title else "cover_field_value"
+    spans = [("cover_field_label", prefix, 0), (value_role, value, len(prefix))]
+    active = [(role, part, start) for role, part, start in spans if part]
+    if title:
+        # Preserve the historical fallback for unspecified title properties.
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if not any(role_specs.get(role) for role, _, _ in active):
+        run = paragraph.add_run(text)
+        if title:
+            _cover_title_defaults(run, field["id"])
+    else:
+        for role, part, start in active:
+            run = paragraph.add_run(part)
+            if title and role == value_role:
+                _cover_title_defaults(run, field["id"])
+            props = role_specs.get(role, {})
+            if props.get("font"):
+                _apply_editable_run_font(run, props["font"])
+            # Placeholders cannot witness the presence of trusted metadata.
+            if props and targets is not None and (
+                role == "cover_field_label" or field["value_kind"] == "trusted"
+            ):
+                targets.append(_CoverSpan(role, paragraph, text, start, start + len(part)))
+        # A single paragraph has one set of layout properties. Conflicting
+        # role declarations remain observable, with no arbitrary winner.
+        layouts = [role_specs[role]["paragraph"] for role, _, _ in active
+                   if role_specs.get(role, {}).get("paragraph")]
+        if layouts and all(item == layouts[0] for item in layouts):
+            apply_direct_format(paragraph, {"paragraph": layouts[0]})
+    # The sole terminal break belongs to the compiler, never to an interior
+    # field's inherited style. An incompatible rule will disagree on readback.
+    paragraph.paragraph_format.page_break_before = False
+
+
+def _cover_title_defaults(run: Run, field_id: str) -> None:
+    if field_id == "title_zh":
+        run.font.name = "SimHei"
+        run.font.size = Pt(22)
+    else:
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(16)
+        run.bold = True
+
+
 def apply_cover(doc: Document, cover: dict[str, Any], profile: dict[str, Any],
                 contract: dict[str, Any] | None = None,
-                mappings: dict[str, Any] | None = None) -> dict[str, Any]:
+                mappings: dict[str, Any] | None = None, *,
+                role_specs: dict[str, Any] | None = None,
+                generated_targets: list[_CoverSpan] | None = None,
+                retired_targets: set[Any] | None = None) -> dict[str, Any]:
     counts: dict[str, Any] = {"removed_generated_paragraphs": 0, "fields_written": 0,
                               "trusted_fields_written": 0, "placeholder_fields_written": 0,
                               "label_only_fields_written": 0,
                               "metadata_status": "not_applicable", "metadata_pending_fields": []}
     if not cover: return counts
     contract = contract or compile_cover_contract(cover, profile)
+    if "official_template_regions" in (cover.get("layout_id"), contract.get("layout_id")):
+        raise ValueError(
+            "cover layout official_template_regions must be assembled from a verified official "
+            "DOCX template before style application; synthetic cover drawing is prohibited"
+        )
     counts["metadata_status"] = contract["metadata_status"]
     mappings = mappings or {}
     styles = {
@@ -979,16 +1115,18 @@ def apply_cover(doc: Document, cover: dict[str, Any], profile: dict[str, Any],
         "label": generated_style("cover_field_label") or "Thesis Cover Field Label",
         "value": generated_style("cover_field_value") or "Thesis Cover Field Value",
     }
+    # A newly resolved title style may differ from the compiler's previous
+    # default. Recognize those exact generated styles only inside the same
+    # institution block with a terminal break. Never expand to all aliases.
+    owned_styles = set(styles.values()) | {
+        name for role in _LINEAR_COVER_ROLES if (name := generated_style(role))
+    }
     counts["removed_generated_paragraphs"] = _remove_generated_cover_block(
-        doc, set(styles.values()), cover.get("institution", "")
+        doc, owned_styles, cover.get("institution", ""), retired=retired_targets,
+        styles=styles, fields=contract["fields"],
     )
     for name in styles.values(): ensure_paragraph_style(doc, name)
     anchor, synthetic_anchor = _document_start_anchor(doc)
-    if cover.get("layout_id") == "official_template_regions":
-        raise ValueError(
-            "cover layout official_template_regions must be assembled from a verified official "
-            "DOCX template before style application; synthetic cover drawing is prohibited"
-        )
     institution = _insert_paragraph_before(anchor, cover["institution"], styles["institution"])
     institution.alignment = WD_ALIGN_PARAGRAPH.CENTER
     last_cover_paragraph = institution
@@ -999,16 +1137,8 @@ def apply_cover(doc: Document, cover: dict[str, Any], profile: dict[str, Any],
         style = styles["value"]
         if field["id"] == "title_zh": style = styles["title_zh"]
         elif field["id"] == "title_en": style = styles["title_en"]
-        paragraph = _insert_paragraph_before(anchor, text, style)
-        # Generated interior cover fields must not inherit a page break from
-        # Normal or their generated style; the cover's final break is separate.
-        paragraph.paragraph_format.page_break_before = False
-        if field["id"] == "title_zh":
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            for run in paragraph.runs: run.font.name = "SimHei"; run.font.size = Pt(22)
-        elif field["id"] == "title_en":
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            for run in paragraph.runs: run.font.name = "Times New Roman"; run.font.size = Pt(16); run.bold = True
+        paragraph = _insert_paragraph_before(anchor, "", style)
+        _format_generated_cover_field(paragraph, field, text, role_specs or {}, generated_targets)
         last_cover_paragraph = paragraph
         counts["fields_written"] += 1
         if placeholder:
@@ -1446,6 +1576,8 @@ def inherited_style_value(style, getter):
     seen = set()
     current = style
     while current is not None and current.style_id not in seen:
+        if current.type != style.type:
+            return None
         seen.add(current.style_id)
         value = getter(current)
         if value is not None:
@@ -1535,7 +1667,6 @@ def effective_style_latin_font(style, doc: Document | None) -> str | None:
 
 def style_snapshot(style, doc: Document | None = None) -> dict[str, Any]:
     reverse_align = {value: key for key, value in ALIGN.items()}
-    reverse_line = {value: key for key, value in LINE.items()}
     def cjk(item):
         rpr = item.element.rPr
         fonts = rpr.rFonts if rpr is not None else None
@@ -1545,8 +1676,6 @@ def style_snapshot(style, doc: Document | None = None) -> dict[str, Any]:
         if item.element.rPr is not None and item.element.rPr.find(qn("w:color")) is not None else None)
     color = first_fixed_rgb([color_source])
     alignment = inherited_style_value(style, lambda item: item.paragraph_format.alignment)
-    spacing_rule = inherited_style_value(style, lambda item: item.paragraph_format.line_spacing_rule)
-    spacing = inherited_style_value(style, lambda item: item.paragraph_format.line_spacing)
     outline_level = inherited_style_value(
         style,
         lambda item: (
@@ -1555,13 +1684,7 @@ def style_snapshot(style, doc: Document | None = None) -> dict[str, Any]:
             else None
         ),
     )
-    line_spacing = None
-    if spacing is not None:
-        line_type = reverse_line.get(spacing_rule)
-        if line_type in {"exact", "at_least"}:
-            line_spacing = {"type": line_type, "value": round(spacing.pt, 3), "unit": "pt"}
-        elif line_type:
-            line_spacing = {"type": line_type, "value": float(spacing), "unit": "multiple"}
+    line_spacing = declared_line_spacing(style, doc)
     points = lambda value: round(value.pt, 3) if value is not None else None
     return {
         # A theme font is a conditional fallback for Latin glyphs, not a
@@ -1710,7 +1833,6 @@ def _header_execution_projection(spec: dict[str, Any]) -> tuple[dict[str, Any], 
 
 def set_font(style, spec: dict[str, Any]) -> None:
     font = style.font
-    if spec.get("latin"): font.name = spec["latin"]
     if spec.get("size_pt") is not None: font.size = Pt(float(spec["size_pt"]))
     if spec.get("bold") is not None: font.bold = bool(spec["bold"])
     if spec.get("italic") is not None: font.italic = bool(spec["italic"])
@@ -1719,9 +1841,7 @@ def set_font(style, spec: dict[str, Any]) -> None:
         set_fixed_rgb(rpr, spec["color"])
     if spec.get("cjk") or spec.get("latin"):
         fonts = rpr.get_or_add_rFonts()
-        if spec.get("cjk"): fonts.set(qn("w:eastAsia"), spec["cjk"])
-        if spec.get("latin"):
-            for key in ("ascii", "hAnsi", "cs"): fonts.set(qn("w:" + key), spec["latin"])
+        set_explicit_faces(fonts, cjk=spec.get("cjk"), latin=spec.get("latin"))
 
 
 def set_paragraph(style, spec: dict[str, Any]) -> None:
@@ -1786,7 +1906,14 @@ def diff_expected(actual: dict[str, Any], expected: dict[str, Any], prefix="") -
         if isinstance(val, dict): out.extend(diff_expected(actual.get(key, {}) if isinstance(actual.get(key), dict) else {}, val, path))
         else:
             old = actual.get(key)
-            if old != val and not (isinstance(old, (int, float)) and isinstance(val, (int, float)) and abs(old-val) < .02):
+            if prefix == "paragraph.line_spacing" and key == "type" and same_named_multiple(actual, expected):
+                continue
+            if prefix == "paragraph.line_spacing" and key == "value":
+                equal = spacing_value_matches(old, val)
+            else:
+                equal = old == val or (isinstance(old, (int, float)) and isinstance(val, (int, float))
+                                        and abs(old-val) < .02)
+            if not equal:
                 out.append({"property": path, "template_value": old, "required_value": val})
     return out
 
@@ -1930,16 +2057,13 @@ def _heading_pagination_rule(spec: dict[str, Any], role: str, role_spec: dict[st
 
 
 def _apply_editable_run_font(run, font_spec: dict[str, Any]) -> None:
-    if font_spec.get("latin"): run.font.name = font_spec["latin"]
     if font_spec.get("size_pt") is not None: run.font.size = Pt(float(font_spec["size_pt"]))
     if font_spec.get("bold") is not None: run.font.bold = bool(font_spec["bold"])
     if font_spec.get("italic") is not None: run.font.italic = bool(font_spec["italic"])
     if font_spec.get("color") is not None: set_editable_run_rgb(run._r, font_spec["color"])
     if font_spec.get("cjk") or font_spec.get("latin"):
         fonts = run._element.get_or_add_rPr().get_or_add_rFonts()
-        if font_spec.get("cjk"): fonts.set(qn("w:eastAsia"), font_spec["cjk"])
-        if font_spec.get("latin"):
-            for key in ("ascii", "hAnsi", "cs"): fonts.set(qn("w:" + key), font_spec["latin"])
+        set_explicit_faces(fonts, cjk=font_spec.get("cjk"), latin=font_spec.get("latin"))
 
 
 def chinese_number(value: int) -> str:
@@ -3735,18 +3859,7 @@ def _serialized_paragraph_instance_snapshot(
         if key.endswith("_pt"):
             value = round(float(value.pt), 3)
         result["paragraph"][key] = value
-    direct_spacing = paragraph_format.line_spacing
-    if direct_spacing is not None:
-        rule = paragraph_format.line_spacing_rule
-        line_type = {value: key for key, value in LINE.items()}.get(rule)
-        if line_type in {"exact", "at_least"}:
-            result["paragraph"]["line_spacing"] = {
-                "type": line_type, "value": round(float(direct_spacing.pt), 3), "unit": "pt",
-            }
-        elif line_type:
-            result["paragraph"]["line_spacing"] = {
-                "type": line_type, "value": float(direct_spacing), "unit": "multiple",
-            }
+    result["paragraph"]["line_spacing"] = declared_line_spacing(paragraph.style, doc, paragraph)
 
     start = paragraph_text.find(literal)
     end = start + len(literal)
@@ -5714,7 +5827,9 @@ def _format_instance_inventory(doc: Document) -> list[tuple[str, Paragraph]]:
 
 
 def _capture_role_instance_targets(
-    doc: Document, paragraphs_by_role: dict[str, list[Paragraph]],
+    doc: Document, paragraphs_by_role: dict[str, list[Paragraph]], *,
+    cover_spans: list[_CoverSpan] | None = None,
+    measure_toc: bool = True, toc_application: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Bind intended visible targets before writing, never to unused styles.
 
@@ -5727,8 +5842,18 @@ def _capture_role_instance_targets(
     for locator, paragraph in inventory:
         key = (str(paragraph.part.partname), _instance_xml_sha256(paragraph))
         grouped.setdefault(key, []).append((locator, paragraph))
+    spans = {(s.role, s.paragraph._p): s for s in cover_spans or ()}
     result = {}
     for role, paragraphs in paragraphs_by_role.items():
+        toc = None
+        if role == "toc" and measure_toc:
+            from toc_style_contract import saved_toc_binding
+            toc = saved_toc_binding(doc, paragraphs, toc_application)
+            if not toc:
+                result[role] = []
+                continue
+            paragraphs = toc["entries"]
+            digest = sha256_json([_instance_xml_sha256(p) for p in toc["interval"]])
         records = []
         seen = set()
         for paragraph in paragraphs:
@@ -5741,7 +5866,13 @@ def _capture_role_instance_targets(
             records.append({"part": key[0], "xml_sha256": key[1], "occurrence": occurrence,
                             "match_count": len(matches),
                             "node_locator": matches[occurrence][0] if occurrence is not None else "missing_source_target"})
-            if role in {"keywords_zh", "keywords_en"}:
+            if toc:
+                records[-1]["toc_result"] = {**toc["results"][len(records)-1], "range_sha256": digest}
+            span = spans.get((role, paragraph._p))
+            if span is not None:
+                records[-1]["font_text_span"] = [span.start, span.end]
+                records[-1]["font_scope_text"] = span.text
+            elif role in {"keywords_zh", "keywords_en"}:
                 records[-1]["font_text_span"] = _keyword_font_span(paragraph, role)
                 records[-1]["font_scope_text"] = "".join(run.text for run in _paragraph_runs_including_nested(paragraph))
         result[role] = records
@@ -5749,7 +5880,7 @@ def _capture_role_instance_targets(
 
 
 def _resolve_role_instance_targets(
-    doc: Document, targets: dict[str, list[dict[str, Any]]],
+    doc: Document, targets: dict[str, list[dict[str, Any]]], *, measure_toc: bool = True,
 ) -> dict[str, list[dict[str, Any]]]:
     grouped: dict[tuple[str, str], list[tuple[str, Paragraph]]] = {}
     for locator, paragraph in _format_instance_inventory(doc):
@@ -5767,6 +5898,20 @@ def _resolve_role_instance_targets(
                           "node_locator": matches[index][0] if valid else record["node_locator"]})
             if "font_text_span" in record:
                 bound[-1].update({key: copy.deepcopy(record[key]) for key in ("font_text_span", "font_scope_text")})
+        if role == "toc" and records and measure_toc:
+            from toc_style_contract import bound_saved_toc
+            toc = bound_saved_toc(doc)
+            if toc and len(bound) == len(toc["entries"]):
+                digest = sha256_json([_instance_xml_sha256(p) for p in toc["interval"]])
+                for item, record, p, row in zip(bound, records, toc["entries"], toc["results"]):
+                    if (item["paragraph"] is None or item["paragraph"]._p is not p._p
+                            or record.get("toc_result") != {**row, "range_sha256": digest}):
+                        bound = []
+                        break
+                    item["toc_controls"] = toc["controls"]
+                    item["toc_result"] = copy.deepcopy(record["toc_result"])
+            else:
+                bound = []
         result[role] = bound
     return result
 
@@ -5775,7 +5920,7 @@ def _required_role_presence(doc: Document, targets: dict[str, list[dict[str, Any
     """Positive source witnesses survive serialization; a failed lookup is unknown."""
     return {role: True if any(binding["paragraph"] is not None and
                 has_visible_or_object_content(binding["paragraph"]) for binding in bindings) else None
-            for role, bindings in _resolve_role_instance_targets(doc, targets).items()}
+            for role, bindings in _resolve_role_instance_targets(doc, targets, measure_toc=False).items()}
 
 
 def _receipt_requested_paths(requirements: list[dict[str, Any]]) -> dict[tuple[str, str], Any]:
@@ -7503,6 +7648,10 @@ def main(argv: list[str]) -> int:
         if args.output_policy == "review_draft" and _property_only_role_spec(effective_roles.get(role, {}))
         and not (role == "header" and header_scope_plan.get("scoped"))
     }
+    if spec.get("cover"):
+        # Generated labels and values can share a paragraph. Changing its
+        # shared font style would leak a value-only request to every label.
+        direct_story_property_roles.update({"cover_field_label", "cover_field_value"} & effective_roles.keys())
     # Keyword fonts cover value spans, not their separately formatted labels.
     direct_story_property_roles.update({"keywords_zh", "keywords_en"} & effective_roles.keys())
     for role, role_spec in effective_roles.items():
@@ -7811,7 +7960,37 @@ def main(argv: list[str]) -> int:
             paragraph_spec=equation_paragraph_spec, evidence_dir=args.out_dir/"equation-geometry")
         return _equation_blocked_report(args, equation_changes, equation_findings)
     cover_contract = compile_cover_contract(spec.get("cover", {}), spec.get("thesis_profile", {})) if spec.get("cover") else {}
-    cover_changes = apply_cover(doc, spec.get("cover", {}), spec.get("thesis_profile", {}), cover_contract, mappings)
+    cover_spans: list[_CoverSpan] = []
+    retired_cover_targets: set[Any] = set()
+    try:
+        cover_changes = apply_cover(
+            doc, spec.get("cover", {}), spec.get("thesis_profile", {}), cover_contract, mappings,
+            role_specs=effective_roles, generated_targets=cover_spans,
+            retired_targets=retired_cover_targets,
+        )
+    except _CoverOwnershipError as exc:
+        report = {
+            "valid": False, "pipeline_valid": False, "supported_subset_valid": False,
+            "format_ready": False, "submission_ready": False, "review_draft_ready": False,
+            "diagnostic_draft_generated": False, "overall_status": "manual_review_required",
+            "failure_type": "cover_ownership_unresolved", "reason": str(exc),
+            "output_policy": args.output_policy, "output_docx": None,
+            "requested_output_docx": str(args.output), "output_updated": False,
+            "existing_output_preserved": args.output.exists(),
+            "source_docx_sha256": hashlib.sha256(args.input.read_bytes()).hexdigest(),
+            "findings": [{"role": "cover", "property": "ownership", "reason": str(exc)}],
+        }
+        atomic_write_text(args.out_dir / "validation-report.json",
+                          json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+        print(json.dumps(report, ensure_ascii=False))
+        return 1
+    # Retain all live source bindings, including equal text beyond the cover.
+    for role in _LINEAR_COVER_ROLES.intersection(intended_role_paragraphs):
+        intended_role_paragraphs[role] = [
+            p for p in intended_role_paragraphs[role] if p._p not in retired_cover_targets
+        ]
+    for span in cover_spans:
+        intended_role_paragraphs.setdefault(span.role, []).append(span.paragraph)
     declaration_changes = apply_declarations(
         doc, spec.get("declarations", {}), resource_items(spec)
     )
@@ -7915,6 +8094,12 @@ def main(argv: list[str]) -> int:
     consumed_node_ids: set[str] = set()
     for receipt in execution_receipts:
         element = receipt.pop("_element")
+        if element in retired_cover_targets and receipt["role"] in _LINEAR_COVER_ROLES:
+            # Do this before matching identical text. A replacement must not
+            # consume another live paragraph's serialized receipt.
+            receipt.update({"node_id": None, "xml_order": None, "superseded": True,
+                            "superseded_by": "cover_compiler"})
+            continue
         node = next((candidate for candidate in final_nodes
                      if candidate.node_id not in consumed_node_ids
                      and candidate.paragraph._p is element), None)
@@ -7931,13 +8116,6 @@ def main(argv: list[str]) -> int:
             consumed_node_ids.add(node.node_id)
             receipt.update({"node_id": node.node_id, "story": node.story,
                             "container": node.container, "xml_order": node.xml_order})
-        elif cover_contract and receipt["role"] in {"thesis_title_zh", "thesis_title_en"}:
-            # The cover compiler intentionally replaces source title nodes with
-            # contract-generated title nodes.  Preserve that causal history as
-            # a superseded receipt rather than reporting a false round-trip
-            # serialization failure for a paragraph that was deliberately removed.
-            receipt.update({"node_id": None, "xml_order": None, "superseded": True,
-                            "superseded_by": "cover_compiler"})
     staged_output = sibling_temp(args.output)
     try:
         document_font_execution = apply_document_font(doc, spec)
@@ -7959,7 +8137,7 @@ def main(argv: list[str]) -> int:
                 structural_roles.update(requirement.get("properties", {}).get("required_roles", []))
         structure_instance_targets = _capture_role_instance_targets(doc, {
             role: [p for p in all_body_paragraphs(doc) if source_role_bindings.bound(role, p)]
-            for role in structural_roles})
+            for role in structural_roles}, measure_toc=False)
         # Layout changes invalidate cached TOC pages. Request native refresh;
         # never calculate page numbers from physical PDF offsets.
         from toc_style_contract import (bound_toc_style_rules, apply_toc_style_rules,
@@ -7973,6 +8151,10 @@ def main(argv: list[str]) -> int:
         written_toc = bool(spec.get('roles', {}).get('toc')) or any(
             item.get('role') == 'toc' and bool(item.get('properties'))
             for item in spec.get('requirements', []) if isinstance(item, dict))
+        from requirements_engine import toc_level_subject
+        written_toc = written_toc or any(
+            toc_level_subject(str(c.get("text", ""))) for c in source_clauses if isinstance(c, dict)
+        )
         corroborated_toc = None
         if written_toc and toc_style_contract['status'] == 'ready' and paper_spacing_contract.get('status') == 'compiled_pending_execution':
             toc_role = spec.get('roles', {}).get('toc', {})
@@ -8017,11 +8199,15 @@ def main(argv: list[str]) -> int:
                             set_editable_run_rgb(run._r, color)
                         if toc_color:
                             intended_role_paragraphs.setdefault("toc", []).append(paragraph)
-        role_instance_targets = _capture_role_instance_targets(doc, intended_role_paragraphs)
         toc_heading_fonts = compact_toc_heading_fonts(doc, toc_heading_plan, toc_style_application)
         from toc_refresh import request_toc_refresh
         toc_refresh_request = request_toc_refresh(
             doc, apply=True, request_document_update=False)
+        # Bind after sanctioned formatting and dirty flags. Compare the entire
+        # paragraph, including those flags, again on both serialized readbacks.
+        role_instance_targets = _capture_role_instance_targets(
+            doc, intended_role_paragraphs, cover_spans=cover_spans, toc_application=toc_style_application,
+        )
         assert_cache_preserved_row_styles(doc,preserved_toc_row_styles)
         doc.save(staged_output)
         canonicalize_docx_zip(staged_output)

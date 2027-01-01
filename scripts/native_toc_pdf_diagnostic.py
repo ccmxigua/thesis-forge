@@ -436,7 +436,7 @@ def page_inventory(pdf, source_rows, bounds):
 
 
 def inspect_pdf(doc, rows, titles, docx, docx_sha, *, after_pdf, after_pdf_sha, pdf_origin,
-                post_pdf_docx, pdf_body_y_pt=None):
+                post_pdf_docx, pdf_body_y_pt=None, layout_references=None):
     """Accept paired bytes only. Report an optional identical second download as a hash, not a receipt."""
     need(pdf_origin in (None, "unspecified", "print", "export"), "after_pdf_origin_unresolved")
     if pdf_body_y_pt is not None:
@@ -462,6 +462,9 @@ def inspect_pdf(doc, rows, titles, docx, docx_sha, *, after_pdf, after_pdf_sha, 
             result = observations(pdf, doc, rows, titles)
             if pdf_body_y_pt is not None:
                 result["page_inventory"] = page_inventory(pdf, rows, pdf_body_y_pt)
+                if layout_references is not None:
+                    from rendered_layout_risks import observe_layout
+                    result["layout_risks"] = observe_layout(doc, pdf, result["page_inventory"], layout_references)
             need(not pdf.is_repaired, "after_pdf_unresolved")
     except Unresolved:
         raise

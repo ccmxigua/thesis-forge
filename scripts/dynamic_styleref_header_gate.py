@@ -102,14 +102,17 @@ def flag_proxy(node,key):
     return value in {"true","on","1"}
 
 
-def active_header_scan(doc,parts):
-    inherited={};result=[]
-    even=flag(doc.settings.element.find(W+"evenAndOddHeaders"))
+def active_header_scan(doc,parts,*,include_slots=False):
+    from settings_property_order import even_pages_active, existing_settings, first_page_active
+    inherited={};result=[];defined={}
+    even=even_pages_active(existing_settings(doc))
     for index,section in enumerate(doc.sections):
         sect=section._sectPr
         need(all(len(sect.findall(W+tag))<=1 for tag in ("titlePg",)),
              "styleref_section_properties_ambiguous")
         local={}
+        need(sect.findall(W+"headerReference")==list(sect.iter(W+"headerReference")),
+             "styleref_header_reference_ambiguous")
         for ref in sect.findall(W+"headerReference"):
             variant=ref.get(W+"type")
             need(variant in {"default","first","even"} and variant not in local,
@@ -118,7 +121,8 @@ def active_header_scan(doc,parts):
             need(not rel.is_external and rel.reltype.endswith("/header"),"styleref_header_reference_invalid")
             local[variant]=str(rel.target_part.partname).lstrip("/")
         inherited.update(local)
-        active=["default"]+(["even"] if even else [])+(["first"] if flag(sect.find(W+"titlePg")) else [])
+        defined.update({key:index+1 for key in local})
+        active=["default"]+(["even"] if even else [])+(["first"] if first_page_active(sect) else [])
         variants={}
         for variant in active:
             part=inherited.get(variant)
@@ -126,7 +130,14 @@ def active_header_scan(doc,parts):
             need(part in parts,"styleref_header_part_unresolved")
             identity=header_identity(parts[part],doc.styles)
             variants[variant]={"part":part,"field":identity}
-        result.append({"section_index":index,"variants":variants})
+        row={"section_index":index,"variants":variants}
+        if include_slots:
+            row["slots"] = {key: {
+                "enabled": key in active, "declared_section": defined.get(key),
+                "binding": "direct" if key in local else "inherited" if key in inherited else "absent",
+                "part": inherited.get(key),
+            } for key in ("default", "first", "even")}
+        result.append(row)
     return result
 
 
@@ -160,6 +171,30 @@ def section_header_contracts(doc,parts,scan=None):
     return result
 
 
+def required_heading1_binding(doc, actual):
+    # The formal route has no independently bound custom style map.
+    # Text or a similar display name cannot prove the registered style ID.
+    heading1=[style for style in doc.styles if style.type==1 and style.builtin
+              and style.style_id=="Heading1" and style.name
+              and style.name.casefold()=="heading 1"]
+    need(len(heading1)==1, "styleref_required_style_identity_unresolved")
+    return {"role":"heading_1", "style_id":heading1[0].style_id,
+            "style_name":heading1[0].name, "actual_style_ids":sorted(actual),
+            "identity_scope":"unique_builtin_heading1_no_custom_equivalence"}
+
+
+def source_style_chain(styles, style_id):
+    chain = []
+    while style_id:
+        need(style_id in styles and style_id not in chain, "styleref_style_inheritance_unresolved")
+        chain.append(style_id)
+        parents = styles[style_id].element.findall(W+"basedOn")
+        need(len(parents) <= 1 and all(n.get(W+"val") for n in parents),
+             "styleref_style_inheritance_unresolved")
+        style_id = parents[0].get(W+"val") if parents else None
+    return chain
+
+
 def source_bindings(doc,contracts,*,package=None):
     section_by_node=section_map(doc)
     mapped = MappedTextSource(package)
@@ -172,14 +207,9 @@ def source_bindings(doc,contracts,*,package=None):
     styles={style.style_id:style for style in doc.styles}
     style_ids={c["dynamic"]["style_id"] for c in contracts if c["dynamic"]}
     # Inherited style selection and auto numbering need additional proof.
+    need(len(styles)==len(doc.styles), "styleref_style_identifier_unresolved")
     def style_chain(style_id):
-        chain=[]
-        while style_id:
-            need(style_id in styles and style_id not in chain,"styleref_style_inheritance_unresolved")
-            chain.append(style_id)
-            parent=styles[style_id].base_style
-            style_id=parent.style_id if parent is not None else None
-        return chain
+        return source_style_chain(styles, style_id)
     defaults=[style.style_id for style in styles.values() if style.type==1
               and flag_proxy(style.element,"default")]
     need(len(defaults)<=1,"styleref_default_style_ambiguous")
@@ -325,19 +355,10 @@ def audit_styleref_headers(docx:Path,pdf:Path,*,require_dynamic=False,require_he
         contracts=section_header_contracts(doc,parts,scan)
         out["section_contracts"]=contracts
         if require_heading1:
-            # This formal entry has no independently bound custom heading
-            # role-map artifact. Do not infer custom style equivalence from
-            # chapter text, name similarity, or a passing rendered field.
-            heading1=[style for style in doc.styles if style.type==1 and style.builtin
-                      and style.style_id=="Heading1" and style.name
-                      and style.name.casefold()=="heading 1"]
-            need(len(heading1)==1,"styleref_required_style_identity_unresolved")
-            actual=sorted({c["dynamic"]["style_id"] for c in contracts if c["dynamic"]})
-            out["required_style_binding"]={"role":"heading_1","style_id":heading1[0].style_id,
-                                          "style_name":heading1[0].name,
-                                          "identity_scope":"unique_builtin_heading1_no_custom_equivalence",
-                                          "actual_style_ids":actual}
-            need(actual==[heading1[0].style_id],"styleref_required_style_mismatch")
+            actual = {c["dynamic"]["style_id"] for c in contracts if c["dynamic"]}
+            required = required_heading1_binding(doc, actual)
+            out["required_style_binding"] = required
+            need(actual=={required["style_id"]}, "styleref_required_style_mismatch")
         anchors,candidates,body_candidates=source_bindings(doc,contracts,package=raw_docx)
         with fitz.open(stream=raw_pdf,filetype="pdf") as document:
             need(len(document)>0,"styleref_pdf_empty")

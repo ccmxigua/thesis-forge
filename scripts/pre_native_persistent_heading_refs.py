@@ -24,6 +24,7 @@ from word_reference_inventory import inspect_references,reject_control_range_int
 from toc_refresh import collect_field_ranges,flatten_fields
 from pre_native_toc_anchor_separation import replace_operand
 from native_toc_folio_gate import folio
+from saved_docx_guard import has_literal_base
 
 AUTO=('_toc','_tftoc','tf_toc_')
 
@@ -364,6 +365,14 @@ def prove_ordinary_table(table,select_style):
         select_style(props[0] if props else None,'character')
         for child in node:
             if child.tag==W+'rPr':continue
+            if child.tag==W+'lastRenderedPageBreak':
+                # Cached pagination only. Prove a single empty marker followed
+                # by exactly one literal. The usual text checks still apply.
+                need(not child.attrib and not len(child) and child.text is None
+                     and len(node)==len(props)+2 and node[len(props)] is child
+                     and node[-1].tag==W+'t' and has_literal_base(node[-1].text),
+                     'persistent_table_rendered_break_unresolved')
+                continue
             need(child.tag in {W+'t',W+'tab',W+'br'} and not len(child),'persistent_table_reference_scope_unresolved')
             if child.tag==W+'t':
                 need(set(child.attrib)<={_TABLE_XMLSPACE} and child.get(_TABLE_XMLSPACE,'default') in ('default','preserve'),

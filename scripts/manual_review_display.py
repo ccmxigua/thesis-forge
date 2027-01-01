@@ -58,7 +58,7 @@ def _marker_font(owner: Any) -> None:
 
 
 def ensure_manual_review_styles(doc: Document) -> None:
-    for name in DISPLAY_STYLES:
+    for name in sorted(DISPLAY_STYLES):
         try:
             style = doc.styles[name]
         except KeyError:

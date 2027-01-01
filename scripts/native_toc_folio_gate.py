@@ -83,6 +83,7 @@ def section_map(doc):
         if end is not None:
             observed.append(end);index+=1
     need(observed==expected and index+1==len(expected)
+         and len(body)>0 and body[-1].tag==W+"sectPr" and len(body.findall(W+"sectPr"))==1
          and list(body.iter(W+"sectPr"))==observed,"toc_section_boundary_unresolved")
     return by_node
 

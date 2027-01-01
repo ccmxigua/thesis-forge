@@ -39,6 +39,7 @@ from existing_requirement_contract import (
 from format_spec_validation import load_and_validate, validate_instance
 from word_text_color import BLACK_TEXT_DECLARATION
 from header_scope import compile_header_scope_rules
+from source_paper_spacing_contract import is_paper_spacing_candidate
 from format_contract_guards import (
     normalize_verification_checker_ids, registered_input_catalog,
     input_prerequisite_generation_schema, INPUT_CATALOG_VERSION,
@@ -1237,18 +1238,132 @@ def _front_matter_style_units(
     return units
 
 
+_LEVEL_SUBJECT = re.compile(
+    r"^\s*(?:(?:第\s*)?[一二三四五六七八九1-9]\s*级\s*目\s*录(?:条目|项|项目)?"
+    r"|目\s*录\s*(?:第\s*)?[一二三四五六七八九1-9]\s*级(?:条目|项|标题)?"
+    r"|TOC\s*(?:level\s*)?[1-9]\b)", re.I,
+)
+_DIRECTORY_FOLIO = re.compile(r"^(?:目\s*录(?:中|内|条目|项)?(?:的)?\s*页码|目录.*标题与页码)")
+_POSITIONED_FOLIO = re.compile(
+    r"页码\s*(?:位于|置于|置|排在|设在|在)\s*(?:页面|纸张)?(?:底端|底部|页脚)"
+    r"\s*(?:居中(?:位置)?|居右|居左|左侧|右侧)?\s*[，,]\s*(?:采用|使用|用|字体为)?\s*"
+    r"(?:Times\s+New\s+Roman|Arial|Calibri|Cambria|Courier\s+New|宋体|黑体|仿宋|楷体)"
+    r"\s*[，,]?\s*(?:字号(?:为)?\s*)?(?:小?[一二三四五六]号|[0-9]+(?:\.[0-9]+)?\s*(?:pt|磅))"
+    r"(?:字|字体)?\s*(?:居中(?:书写|对齐)?|左对齐|右对齐)?[。.]?", re.I,
+)
+_BODY_LABEL = re.compile(
+    r"\s*(?:[（(][一二三四五六七八九十百\d]+[）)]\s*)?"
+    r"(?:正文(?:内容|文字|格式)?|论文段落的文字|引言|绪论|附录正文)(?:样式|格式)?\s*[:：]?\s*"
+)
+
+
+def toc_level_subject(text: str) -> bool:
+    """A named directory level cannot authorize one role-wide font or indent."""
+    return bool(_LEVEL_SUBJECT.match(text))
+
+
+def _ambiguous_folio_position(text: str) -> bool:
+    if not re.match(r"^页码", text):
+        return False
+    directions = [r"居中", r"居左|左对齐|左侧", r"居右|右对齐|右侧"]
+    return (bool(re.search(r"页码.*?(?:不|无需|不得|禁止|避免|不应).*?(?:居中|居左|居右|左对齐|右对齐|底端|顶部)", text))
+            or sum(bool(re.search(p, text)) for p in directions) > 1)
+
+
+def _split_style_scope(text: str, clause: dict[str, Any] | None) -> tuple[str, str] | None:
+    """Withhold a whole-role write when splitting removed a local restriction."""
+    raw = str((clause or {}).get("text") or text)
+    if is_paper_spacing_candidate(raw):
+        # The source-bound compiler owns all four properties as one conjunction.
+        return "page", "纸型、常规行距和目录例外须以完整原文联合核验，不能拆给附近的段落。"
+    if re.match(r"^(?:论文)?(?:中文|英文)?副(?:标题|题目)", text):
+        return "unknown", "副标题须独立绑定，不能据此设置主标题或章节标题。"
+    before, marker, after = text.partition("副标题")
+    if (marker and re.search(r"题目|标题|主题名", before)
+            and parse_properties(before) and parse_properties(after)):
+        return "unknown", "主标题和副标题各自有格式，须分别绑定可见位置。"
+    if re.search(r"标题\s*下(?:方|面)?[^。；;]*?(?:为|打印|书写|列出)[^。；;]*?(?:内容|正文)", text):
+        return "unknown", "标题下方的内容须单独绑定，不能改写标题样式。"
+
+    span = _local_source_range(clause) if clause else None
+    lead = re.split(r"[。！？!?\n]", span[0][:span[1]])[-1] if span else ""
+    if re.match(r"作者姓名", text) and re.search(r"段尾|文末|落款|署名处", lead):
+        return "unknown", "段尾署名须绑定局部位置，不能改写全局作者样式。"
+
+    # A parity or start marker can live in a sibling clause. Unnamed font
+    # fragments following it cannot be attributed to the named starting region.
+    sentence = lead + raw
+    stories = re.findall(r"页[眉脚]", sentence)
+    if not stories:
+        return None
+    restricted = re.search(r"[单双奇偶](?:数)?页|首页|(?:从|自)[^；;]{1,24}(?:开始|起)", sentence)
+    fragment = re.match(
+        r"^(?:(?:中文|汉语|英文|西文|英语|数字)(?!摘要|标题|题目|作者)|"
+        r"字体|字号|宋体|黑体|楷体|仿宋|Times\s+New\s+Roman|Arial|小?[一二三四五六]号)", text, re.I,
+    )
+    if (restricted and re.search(r"页[眉脚]", text)) or (fragment and re.search(r"页[眉脚]", lead)):
+        role = {"页眉": "header", "页脚": "footer"}[stories[0]] if len(set(stories)) == 1 else "unknown"
+        return role, "页眉或页脚的范围和分段字体须联合核验，不能扩展到整篇或起始章节。"
+    return None
+
+
+def _local_guide_scope(text: str, clause: dict[str, Any] | None = None) -> tuple[str, str] | None:
+    scoped = _split_style_scope(text, clause)
+    if scoped:
+        return scoped
+    if _ambiguous_folio_position(text):
+        return "page", "页码位置含否定或互相冲突的指示，须单独复核。"
+    if toc_level_subject(text):
+        return "toc", "目录层级须逐级绑定原文和模板，不能将单级声明套用到整张目录。"
+    if _DIRECTORY_FOLIO.search(text):
+        return "toc", "目录内页码须按条目核验，不能作为全局页脚或目录全文的样式。"
+    if re.search(r"续表|续图", text):
+        return "unknown", "续排标识和重复表头须按局部结构核验，不能作为全局段落样式。"
+    return None
+
+
 def identify_role(text: str, *, clause: dict[str, Any] | None = None) -> tuple[str | None, list[str]]:
+    local = _local_guide_scope(text, clause)
+    if local:
+        return None, [local[0]]
+    primary = re.match(r"^(?:论文)?(中文|英文)主(?:题目|标题)\s*(?:为|采用|使用|用|[:：])", text)
+    if primary and not re.search(r"副标题|副题目|否定|不得|禁用|不(?:应|可|能|用|采用)|可选", text):
+        role = "thesis_title_zh" if primary[1] == "中文" else "thesis_title_en"
+        return role, [role]
+    label = re.match(r"^([\u3400-\u9fff]{2})[两二]字(?:以|用|采用|使用|居中)", text)
+    if label:
+        from role_registry import role_names, style_aliases
+        matches = [r for r in role_names() if r.startswith("heading_")
+                   and label[1] + "标题" in style_aliases(r)]
+        if len(matches) == 1:
+            return matches[0], matches
+    if re.match(r"^数学表达式[，,：:]?(?:应|须|需)?(?:在文中)?(?:另起一行|单独成行)", text):
+        return "equation", ["equation"]
     # Heading words inside a dynamic-header description are field references,
     # not a new heading-format requirement.
     if "页眉" in text:
         return "header", ["header"]
     # Formatting immediately describing a page number belongs to the footer,
     # not to an unknown paragraph role.
-    if re.search(r"页码.*?(?:字体|字号|数字两侧|修饰线)", text):
+    if (_POSITIONED_FOLIO.fullmatch(text.strip())
+            or re.match(r"^页码.*?(?:字体|字号|数字两侧|修饰线)", text)
+            and not re.search(r"顶端|顶部|不得|禁止|不应", text)):
         return "footer", ["footer"]
     scoped = _front_matter_style_roles(text, clause)
     if scoped:
         return (scoped[0] if len(scoped) == 1 else None), scoped
+    focus = _style_continuation_subject(clause, text) if clause else text
+    if focus != text:
+        # “正文文本” is an outline value here. Use no nearby heading or
+        # standalone body fallback when the same-sentence subject is unknown.
+        for role, subject in (
+            ("toc_title", r"(?:目录标题|目录[两二]字|[“\"]目录[”\"])"),
+            ("bibliography_entry", r"参考文献(?:条目|内容|正文)"),
+            ("body_text", r"(?:正文(?:内容|文字)?|论文段落的文字|主体文字)"),
+        ):
+            if re.match(subject, focus.strip()):
+                return role, [role]
+        return None, ["unknown"]
     for role, pattern in ROLE_PATTERNS:
         if re.search(pattern, text, re.I):
             return role, [role]
@@ -1301,7 +1416,12 @@ def infer_role_from_context(clause: dict[str, Any], text: str) -> str | None:
         return "heading_3"
     if re.match(r"^\d+\.\d+(?:\s|　)", text):
         return "heading_2"
-    if re.search(r"页码", before) and parse_properties(text):
+    if _local_guide_scope(text, clause):
+        return None
+    if (prior and re.fullmatch(r"\s*(?:页码|页脚)(?:格式|样式)?\s*[:：]?\s*", prior[-1])
+            and re.match(r"^(?:采用|使用|字体|字号|宋体|黑体|楷体|仿宋|Times\s+New\s+Roman|Arial|小?[一二三四五六]号)", text, re.I)
+            and not re.search(r"页码|目录|正文|标题|摘要|表格|表头|图表", text)
+            and parse_properties(text)):
         return "footer"
     if re.search(r"(?:英文摘要|ABSTRACT|Abstract)", context, re.I):
         if re.search(r"题目|标题|题头|居中", text):
@@ -1315,8 +1435,9 @@ def infer_role_from_context(clause: dict[str, Any], text: str) -> str | None:
             return "abstract_body_zh"
     if re.search(r"目录", context) and re.search(r"(?:其他内容|宋体|行距|段前|段后)", text):
         return "toc"
-    if re.search(r"(?:论文段落的文字|正文|引言|绪论|附录正文)", context) and re.search(
-            r"(?:宋体|首行缩进|行距|段前|段后|两端对齐)", text):
+    if ((prior and _BODY_LABEL.fullmatch(prior[-1])
+         or re.match(r"^\s*(?:论文段落的文字|正文(?:内容|文字)?|引言|绪论|附录正文)", source_full))
+            and re.search(r"(?:宋体|首行缩进|行距|段前|段后|两端对齐)", text)):
         return "body_text"
     if (clause.get("source_kind") == "textbox" and re.search(r"研究生姓名", context)
             and re.search(r"(?:仿宋|字号|磅|行距|段前|段后)", text)):
@@ -1370,7 +1491,7 @@ def _non_page_text(text: str) -> str:
             in_page_number_style = bool(re.search(r"^页码.{0,30}(?:底端|底部|顶端|顶部|页脚|页眉)", fragment))
             continue
         if in_page_number_style and re.match(
-            r"^(?:(?:采用|用|为)\s*)?(?:Times\s+New\s+Roman|宋体|黑体|楷体|小?[初一二三四五六七八]号|\d+(?:\.\d+)?\s*(?:pt|磅)|居中(?:书写|对齐)?|字体为)",
+            r"^(?:(?:采用|使用|用|为)\s*)?(?:Times\s+New\s+Roman|Arial|Calibri|Cambria|Courier\s+New|宋体|黑体|楷体|仿宋|小?[初一二三四五六七八]号|\d+(?:\.\d+)?\s*(?:pt|磅)|居中(?:书写|对齐)?|字体为)",
             fragment, re.I,
         ):
             continue
@@ -1571,7 +1692,8 @@ def parse_page_properties(text: str) -> dict[str, Any]:
             out.setdefault("margins_pt", {})[key] = round(float(m.group(1)) * factors[m.group(2).lower()], 3)
     if re.search(r"首页不同|首页(?:页眉页脚)?另设", text): out["different_first_page"] = True
     if re.search(r"奇偶页不同|奇数页.*偶数页.*不同", text): out["different_odd_even"] = True
-    toc_listing = bool(re.search(r"目录.*?(?:标题与页码|页码右对齐|页码.*连接)", text))
+    toc_listing = (toc_level_subject(text) or _ambiguous_folio_position(text)
+                   or _DIRECTORY_FOLIO.search(text) or re.search(r"目录.*?(?:页码右对齐|页码.*连接)", text))
     if not toc_listing and not re.search(r"页码.*(?:不|无需|不得)居中", text) and re.search(r"页码.*居中", text):
         out.setdefault("page_number", {})["alignment"] = "center"
     if not toc_listing and re.search(r"页码.*(?:右对齐|右侧)", text): out.setdefault("page_number", {})["alignment"] = "right"
@@ -2145,7 +2267,11 @@ def build_rule_result(
     def style_units():
         for clause in clauses:
             page = parse_page_properties(clause["text"])
-            text = _non_page_text(clause["text"]) if page else clause["text"]
+            # Retain a complete, local footer statement as well as its page
+            # alignment. Mixed clauses still go through the fragment parser.
+            text = clause["text"]
+            if page and not _POSITIONED_FOLIO.fullmatch(text.strip()):
+                text = _non_page_text(text)
             for index, unit in enumerate(_front_matter_style_units(text, clause)):
                 yield clause, unit, page if index == 0 else {}
 
@@ -2165,6 +2291,17 @@ def build_rule_result(
                                   "evidence_ids": clause["evidence_ids"]})
             requirements.append(req)
         if not props:
+            continue
+        local_scope = _local_guide_scope(role_text, clause)
+        if local_scope:
+            candidate, reason = local_scope
+            questions.append({
+                "question_id": f"Q{len(questions)+1:04d}", "clause_id": clause["id"],
+                "question": reason, "source_text": clause["text"],
+                "candidate_roles": [candidate], "requires_clarification": True,
+                "evidence_ids": clause["evidence_ids"],
+                "context_before": clause["context_before"], "context_after": clause["context_after"],
+            })
             continue
         if global_font:
             role, candidates = "all_text", ["all_text"]

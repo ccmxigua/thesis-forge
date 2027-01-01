@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from source_table_contract import _bound_clause, _paragraphs
+from property_receipts import same_named_multiple
 
 NUMBER = r"[0-9]+(?:\.[0-9]+)?"
 _PATTERN = re.compile(
@@ -18,6 +19,11 @@ _PATTERN = re.compile(
     re.I,
 )
 _SIGNAL = re.compile(r"(纸型|纸张).*(行距|行间距).*目录", re.I)
+
+def is_paper_spacing_candidate(text: str) -> bool:
+    """Reserve both exact and unsupported combinations for the bound compiler."""
+    return bool(_SIGNAL.search(text))
+
 
 def parse_paper_spacing(text: str):
     m = _PATTERN.fullmatch(text.strip())
@@ -34,15 +40,16 @@ def parse_paper_spacing(text: str):
     }
 
 
-def _effective_line_spacing(spacing: object) -> object:
-    """Canonicalize only the valid 1.5× alias; do not coerce values or units."""
-    if spacing == {"type": "one_point_five", "value": 1.5, "unit": "multiple"}:
-        return {"type": "multiple", "value": 1.5, "unit": "multiple"}
-    return spacing
+def _matches_line_spacing(existing, required):
+    """Reject malformed declarations before comparing presets or exact numbers."""
+    if (not isinstance(existing, dict) or set(existing) != set(required)
+            or type(existing.get("value")) not in (int, float)):
+        return False
+    return existing == required or same_named_multiple(existing, required)
 
 
 def compile_source_paper_spacing(source: Path, clauses: list[dict], spec: dict, *, source_binding: dict) -> dict:
-    candidates=[c for c in clauses if isinstance(c,dict) and _SIGNAL.search(str(c.get("text","")))]
+    candidates=[c for c in clauses if isinstance(c,dict) and is_paper_spacing_candidate(str(c.get("text","")))]
     if not candidates:return {"status":"not_applicable"}
     blocked=lambda reason:{"status":"blocked","reason":reason}
     if len(candidates)!=1 or source_binding.get("status")!="verified":
@@ -66,7 +73,7 @@ def compile_source_paper_spacing(source: Path, clauses: list[dict], spec: dict, 
             target=target.setdefault("paragraph",{})
             value=props["paragraph"]["line_spacing"]
             existing=target.get("line_spacing")
-            if existing is not None and _effective_line_spacing(existing) != _effective_line_spacing(value):
+            if existing is not None and not _matches_line_spacing(existing, value):
                 return blocked(role+" spacing conflicts")
             target["line_spacing"]=value
         ident="RPS-"+hashlib.sha256((clause["id"]+"\0"+role).encode()).hexdigest()[:16]

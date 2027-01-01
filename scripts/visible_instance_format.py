@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
+import math
+import re
 from typing import Any
 
 from docx.oxml.ns import qn
@@ -90,14 +92,99 @@ def _locator(paragraph, element=None):
     return str(paragraph.part.partname) + '#' + element.getroottree().getpath(element)
 
 
+def _resolve_spacing(layers, origins, known_defaults, *, ambiguous=False):
+    """Cascade raw attributes independently, then interpret the effective pair."""
+    def witness(key, fallback):
+        for layer, origin in zip(layers, origins):
+            observed = _attr(_child(layer, 'spacing'), key)
+            if observed is not None:
+                return {'source': origin, 'value': observed}
+        return {'source': 'word_default' if known_defaults else None,
+                'value': fallback if known_defaults else None}
+
+    trace = {'line': witness('line', '240'), 'lineRule': witness('lineRule', 'auto'),
+             'native_verified': False}
+    rule = trace['lineRule']['value']
+    raw = trace['line']['value']
+    line = _number(raw) if raw is not None and re.fullmatch(r'[+]?[0-9]+', raw) else None
+    if (ambiguous or line is None or not math.isfinite(line) or rule not in ('auto', 'exact', 'atLeast')
+            or (rule != 'auto' and trace['line']['source'] == 'word_default')
+            or any(len(layer.findall(qn('w:spacing'))) > 1 for layer in layers if layer is not None)):
+        data = {'type': None, 'value': None, 'unit': None}
+    elif rule == 'auto':
+        multiple = round(line / 240, 3)
+        kind = {1.0: 'single', 1.5: 'one_point_five', 2.0: 'double'}.get(multiple, 'multiple')
+        data = {'type': kind, 'value': multiple, 'unit': 'multiple'}
+    else:
+        data = {'type': 'exact' if rule == 'exact' else 'at_least',
+                'value': round(line / 20, 3), 'unit': 'pt'}
+    trace['resolved'] = data['type'] is not None
+    return data, trace
+
+
+def _default_paragraph_properties(doc):
+    """An inherited value needs a single path through the document defaults."""
+    node = doc.styles.element
+    for key in ('docDefaults', 'pPrDefault', 'pPr'):
+        children = node.findall(qn('w:' + key))
+        if len(children) != 1:
+            return None, len(children) > 1
+        node = children[0]
+    return node, False
+
+
+def declared_line_spacing(style, doc=None, paragraph=None):
+    """Do not count an undeclared layout fallback as an authored style setting."""
+    layers, origins, seen = [], [], set()
+    if paragraph is not None:
+        ppr = _child(paragraph._p, 'pPr')
+        refs = [] if ppr is None else ppr.findall(qn('w:pStyle'))
+        if (len(paragraph._p.findall(qn('w:pPr'))) > 1 or len(refs) > 1
+                or (refs and _attr(refs[0], 'val') != style.style_id)):
+            return None
+        layers.append(_child(paragraph._p, 'pPr'))
+        origins.append('direct')
+    root = style.element.getparent()
+    kind = style.type
+    while style is not None:
+        if (not style.style_id or style.style_id in seen or style.type != kind
+                or len(style.element.findall(qn('w:basedOn'))) > 1
+                or len(style.element.findall(qn('w:pPr'))) > 1):
+            return None
+        seen.add(style.style_id)
+        layers.append(_child(style.element, 'pPr'))
+        origins.append('style:' + style.style_id)
+        parent = style.base_style
+        if parent is None and _child(style.element, 'basedOn') is not None:
+            return None
+        style = parent
+    if not any(_attr(_child(layer, 'spacing'), key) is not None
+               for key in ('line', 'lineRule') for layer in layers):
+        return None
+    if root is None or sum(_attr(s, 'styleId') in seen for s in root.findall(qn('w:style'))) != len(seen):
+        return None
+    if doc is not None:
+        default_ppr, ambiguous = _default_paragraph_properties(doc)
+        if ambiguous:
+            return None
+        layers.append(default_ppr)
+        origins.append('document_defaults')
+    data, trace = _resolve_spacing(layers, origins, True)
+    return data if trace['resolved'] and trace['line']['source'] != 'word_default' else None
+
+
 class _Reader:
     def __init__(self, doc):
         self.doc = doc
-        self.styles = {_attr(style, 'styleId'): style for style in doc.styles.element
-                       if style.tag == qn('w:style')}
+        self.styles, self.ambiguous_ids = {}, set()
+        for style in doc.styles.element.findall(qn('w:style')):
+            key = _attr(style, 'styleId')
+            if key in self.styles:
+                self.ambiguous_ids.add(key)
+            self.styles[key] = style
         self.defaults = _child(doc.styles.element, 'docDefaults')
         self.default_rpr = _child(_child(self.defaults, 'rPrDefault'), 'rPr')
-        self.default_ppr = _child(_child(self.defaults, 'pPrDefault'), 'pPr')
+        self.default_ppr, self.ambiguous_default_ppr = _default_paragraph_properties(doc)
 
     def _style_chain(self, identifier, kind):
         if identifier is None:
@@ -106,13 +193,16 @@ class _Reader:
                                and _attr(style, 'default') in ('1', 'true')), None)
         chain, seen = [], set()
         while identifier:
-            if identifier in seen or identifier not in self.styles:
+            if identifier in seen or identifier in self.ambiguous_ids or identifier not in self.styles:
                 return chain, False
             style = self.styles[identifier]
             if _attr(style, 'type') != kind:
                 return chain, False
             seen.add(identifier)
             chain.append(style)
+            parents = style.findall(qn('w:basedOn'))
+            if len(parents) > 1 or (parents and not _attr(parents[0], 'val')):
+                return chain, False
             identifier = _attr(_child(style, 'basedOn'), 'val')
         return chain, True
 
@@ -230,7 +320,7 @@ class _Reader:
         # independently observable; numId=0 explicitly cancels numbering.
         if numbering_present:
             layers = [direct]
-        known_defaults = valid and not in_table and not numbering_present
+        known_defaults = valid and not in_table and not numbering_present and not self.ambiguous_default_ppr
         def value(tag, attribute='val', default=None):
             return self._value(layers, tag, attribute, default if known_defaults else None)
         result = {'alignment': {'both': 'justify', 'distribute': 'distributed'}.get(
@@ -263,20 +353,16 @@ class _Reader:
             if value('spacing', side + 'Autospacing') in ('1', 'true', 'on'):
                 result['space_' + side + '_pt'] = None
                 result['space_' + side + '_lines'] = None
-        line_rule = value('spacing', 'lineRule', 'auto')
-        line = _number(value('spacing', 'line', '240'))
-        if line is None or line_rule not in ('auto', 'exact', 'atLeast'):
-            result['line_spacing'] = {'type': None, 'value': None, 'unit': None}
-        elif line_rule == 'auto':
-            multiple = round(line / 240, 3)
-            result['line_spacing'] = {'type': {1.0: 'single', 1.5: 'one_point_five', 2.0: 'double'}.get(multiple, 'multiple'),
-                                      'value': multiple, 'unit': 'multiple'}
-        else:
-            result['line_spacing'] = {'type': 'exact' if line_rule == 'exact' else 'at_least',
-                                      'value': round(line / 20, 3), 'unit': 'pt'}
-        return result
+        origins = ['direct', *('style:' + _attr(style, 'styleId') for style in styles),
+                   'document_defaults']
+        ambiguous = ((self.ambiguous_default_ppr and not in_table)
+                     or any(len(item.findall(qn('w:pPr'))) > 1 for item in (paragraph._p, *styles)))
+        result['line_spacing'], trace = _resolve_spacing(
+            layers, origins, known_defaults, ambiguous=ambiguous)
+        trace['paragraph_style_id'] = _attr(styles[0], 'styleId') if styles else None
+        return result, trace
 
-    def instance(self, binding):
+    def instance(self, binding, role=None):
         paragraph = binding.get('paragraph') if isinstance(binding, Mapping) else binding
         if paragraph is None or not hasattr(paragraph, '_p'):
             return {'node_locator': binding.get('node_locator') if isinstance(binding, Mapping) else None,
@@ -286,6 +372,10 @@ class _Reader:
         locator = deepcopy(locator) if locator is not None else _locator(paragraph)
         ppr = _child(paragraph._p, 'pPr')
         styles, valid = self._style_chain(_attr(_child(ppr, 'pStyle'), 'val'), 'paragraph')
+        if ppr is not None:
+            refs = ppr.findall(qn('w:pStyle'))
+            if len(refs) > 1 or (refs and not _attr(refs[0], 'val')):
+                styles, valid = [], False
         in_table = any(parent.tag == qn('w:tc') for parent in paragraph._p.iterancestors())
         runs = []
         unsupported_visible = []
@@ -295,6 +385,9 @@ class _Reader:
                     and next((parent for parent in ancestors if parent.tag == qn('w:p')), None) is paragraph._p):
                 unsupported_visible.append({'node_locator': _locator(paragraph, math),
                                             'tag': math.tag})
+        # Only the exact outer markers proven by whole-interval re-resolution
+        # may span paragraphs. Nested result fields must still balance locally.
+        controls = binding.get('toc_controls', ()) if isinstance(binding, Mapping) else ()
         field_stack, fields = [], []
         incomplete_fields = any(
             not any((text.text or '').strip() for text in field.iter(qn('w:t')))
@@ -310,6 +403,8 @@ class _Reader:
             text_parts = []
             for child in node:
                 if child.tag == qn('w:fldChar'):
+                    if child in controls:
+                        continue
                     kind = _attr(child, 'fldCharType')
                     if kind == 'begin':
                         field = {'result': False, 'text': ''}
@@ -344,7 +439,16 @@ class _Reader:
         result = {'node_locator': locator, 'text': ''.join(run['text'] for run in runs),
                   'actual': {}, 'properties': {}, 'runs': runs,
                   'unsupported_visible_nodes': unsupported_visible}
-        para = self._paragraph(paragraph, styles, valid, in_table)
+        if controls:
+            result['toc_result'] = deepcopy(binding.get('toc_result') or {})
+            if unsupported_visible or result['toc_result'].get('text') != result['text']:
+                incomplete_fields = True
+        para, result['line_spacing_evidence'] = self._paragraph(paragraph, styles, valid, in_table)
+        unclear_title = False
+        if role == 'toc_title':
+            from toc_style_contract import complete_toc_title_text
+            unclear_title = (not valid or bool(unsupported_visible)
+                             or not complete_toc_title_text(self.doc, paragraph, result['text']))
         scoped_font = isinstance(binding, Mapping) and "font_text_span" in binding
         span = binding.get("font_text_span") if scoped_font else None
         scope_valid = (not scoped_font or (isinstance(span, list) and len(span) == 2
@@ -377,13 +481,15 @@ class _Reader:
                 for component in key.split('.'):
                     value = value.get(component) if isinstance(value, dict) else None
                 observed = bool(runs) and value is not None
-            if incomplete_fields or (family == 'font' and (unsupported_visible or not scope_valid)):
+            if unclear_title or incomplete_fields or (family == 'font' and (unsupported_visible or not scope_valid)):
                 observed = False
                 applicable = True
             _set_path(result['actual'], path, value)
             result['properties'][path] = {'observed': observed, 'applicable': applicable,
                                           'value': value}
-        if incomplete_fields:
+        if unclear_title:
+            result['reason'] = 'toc_title_visibility_unresolved'
+        elif incomplete_fields:
             result['reason'] = 'bound_paragraph_field_result_incomplete'
         elif unsupported_visible:
             result['reason'] = 'bound_paragraph_unsupported_visible_content'
@@ -411,7 +517,7 @@ def collect_visible_instance_format(
     actual, observability, evidence = {}, {}, {}
     requested = property_paths_by_role or {}
     for role in dict.fromkeys([*bound_by_role, *requested]):
-        instances = [reader.instance(binding) for binding in bound_by_role.get(role, [])]
+        instances = [reader.instance(binding, role) for binding in bound_by_role.get(role, [])]
         evidence[role] = instances
         actual[role], observability[role] = {}, {}
         for path in requested.get(role, DEFAULT_PATHS):

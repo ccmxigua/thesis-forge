@@ -321,55 +321,170 @@ def _metadata_path_value(metadata: dict[str, Any], path: str) -> str | None:
     return str(current)
 
 
-def _transform_metadata_value(value: str, transform: str | None) -> str:
-    """Apply only explicitly declared, deterministic display transforms."""
+_CHINESE_DATE = re.compile(r"([一二三四五六七八九○〇]{4})年([一二三四五六七八九]|十[一二]?)月")
+
+
+def _transform_metadata_value(value: str, transform: str | None, *, example: str = "") -> str:
+    """An ISO transform is opt-in. Read the zero from this exact bound value."""
     if not transform:
         return value
-    if transform == "chinese_year_month":
-        match = re.fullmatch(r"(\d{4})-(\d{2})", value.strip())
-        if not match:
-            raise ValueError(
-                "chinese_year_month requires an ISO YYYY-MM value: " + repr(value)
-            )
-        year, month = match.groups()
-        digits = "〇一二三四五六七八九"
-        year_text = "".join(digits[int(char)] for char in year)
-        month_number = int(month)
-        month_text = digits[month_number] if 1 <= month_number <= 9 else (
-            "十" if month_number == 10 else "十一" if month_number == 11 else "十二"
-        )
-        return f"{year_text}年{month_text}月"
-    raise ValueError(f"unsupported metadata value transform: {transform!r}")
+    if transform != "chinese_year_month":
+        raise ValueError(f"unsupported metadata value transform: {transform!r}")
+    match = re.fullmatch(r"([0-9]{4})-(0[1-9]|1[0-2])", value.strip())
+    if not match or match[1] == "0000":
+        raise ValueError("chinese_year_month requires a valid ISO YYYY-MM value")
+    source = _CHINESE_DATE.fullmatch(example)
+    zeros = set(source[1]).intersection("○〇") if source else set()
+    if not source or len(zeros) > 1 or ("0" in match[1] and not zeros):
+        raise ValueError("chinese_year_month has no unambiguous bound year spelling")
+    digits = next(iter(zeros), "〇") + "一二三四五六七八九"
+    year = "".join(digits[int(char)] for char in match[1])
+    month = int(match[2])
+    label = digits[month] if month <= 9 else ("十", "十一", "十二")[month-10]
+    return f"{year}年{label}月"
+
+
+def _blank_form_slot(nodes, touched):
+    """Select one unambiguous blank or a contiguous, uniformly underlined field."""
+    runs = [nodes[i].getparent() for i, _, _ in touched]
+    formats = [run.findall("w:rPr", NS) for run in runs]
+    if any(len(group) > 1 for group in formats):
+        raise ValueError("blank metadata slot has duplicate properties")
+    if len({tuple(_canonical_bytes(n) for n in group) for group in formats}) == 1:
+        return 0
+
+    # Word can split whitespace where only the East Asian hint or the
+    # underline ends. Retain every source run and its properties, including
+    # non-underlined margins. Never combine distinct faces, sizes or effects.
+    underlined, signatures = [], set()
+    for pos, group in enumerate(formats):
+        props = copy.deepcopy(group[0]) if group else etree.Element(f"{{{W}}}rPr")
+        lines = props.findall("w:u", NS)
+        fonts = props.findall("w:rFonts", NS)
+        if len(lines) > 1 or len(fonts) > 1:
+            raise ValueError("blank metadata slot has duplicate declarations")
+        if lines:
+            if lines[0].attrib != {f"{{{W}}}val": "single"} or len(lines[0]):
+                raise ValueError("unsupported blank metadata underline")
+            props.remove(lines[0])
+            underlined.append(pos)
+        if fonts and fonts[0].attrib == {f"{{{W}}}hint": "eastAsia"} and not len(fonts[0]):
+            props.remove(fonts[0])
+        # Pretty-printed property tags carry indentation in child tails.
+        # Compare a private copy only. Text and space nodes stay untouched.
+        if not (props.text or "").strip():
+            props.text = None
+        for prop in props:
+            if not (prop.tail or "").strip():
+                prop.tail = None
+        signatures.add(etree.tostring(props, method="c14n", exclusive=True))
+    if (len(signatures) != 1 or not underlined
+            or underlined[-1] - underlined[0] + 1 != len(underlined)):
+        raise ValueError("blank metadata slot has ambiguous formatting")
+    return underlined[0]
+
+
+def _replace_value_span(nodes, pieces, start, end, value):
+    """Plan one edit. Keep stable edge runs and fixed-width character positions."""
+    payload = "".join(pieces)[start:end]
+    if payload == value:
+        return
+    if start == end:
+        # A declared prefix may be the entire original label.
+        pieces[-1] += value
+        return
+    touched = []
+    offset = 0
+    for i, text in enumerate(pieces):
+        a, b = max(0, start-offset), min(len(text), end-offset)
+        if b > a:
+            touched.append((i, a, b))
+        offset += len(text)
+    if len(payload) != len(value) and payload.strip():
+        # Preserve whole, unchanged run fragments before changing any text.
+        while len(touched) > 1:
+            i, a, b = touched[0]
+            if not value.startswith(pieces[i][a:b]):
+                break
+            value = value[b-a:]
+            touched.pop(0)
+        while len(touched) > 1:
+            i, a, b = touched[-1]
+            if not value.endswith(pieces[i][a:b]):
+                break
+            value = value[:-(b-a)]
+            touched.pop()
+    old = "".join(pieces[i][a:b] for i, a, b in touched)
+    widths = [b-a for _, a, b in touched]
+    if not old.strip():
+        widths = [0] * len(touched)
+        widths[_blank_form_slot(nodes, touched)] = len(value)
+    elif len(old) != len(value) and len(touched) > 1:
+        runs = [nodes[i].getparent() for i, _, _ in touched]
+        properties = {tuple(_canonical_bytes(n) for n in r.findall("w:rPr", NS)) for r in runs}
+        if len(properties) > 1:
+            # Repeated form blanks can also be split into one text slot per
+            # glyph. Do not guess a new boundary across different type sizes.
+            sizes = {tuple(r.xpath("w:rPr/w:sz/@w:val", namespaces=NS)) for r in runs}
+            if (not re.fullmatch(r"([Xx□×_])\1*", old) or len(value) != len(runs)
+                    or len(sizes) != 1 or not next(iter(sizes))):
+                raise ValueError("metadata payload crosses ambiguous formatting boundaries")
+            widths = [1] * len(runs)
+    for index, ((i, a, b), width) in enumerate(zip(touched, widths)):
+        part = value if index == len(touched)-1 else value[:width]
+        pieces[i] = pieces[i][:a] + part + pieces[i][b:]
+        value = value[len(part):]
 
 
 def _replace_bound_node_text(node: etree._Element, value: str, *, replace_mode: str = "all_text",
-                             prefix: str | None = None) -> None:
-    """Replace text while preserving the official node's paragraph/run formatting."""
-    text_nodes = node.xpath(".//w:t", namespaces=NS)
-    if not text_nodes:
-        # Empty official cover cells commonly contain only a styled w:p.  Add
-        # the value into a new run while retaining the paragraph properties;
-        # treating an empty cell as unbindable would leave required metadata
-        # silently blank even though the selector resolved uniquely.
-        if node.tag != f"{{{NS['w']}}}p":
-            raise ValueError("metadata binding target has no w:t text node")
-        run = node.find("w:r", namespaces=NS)
-        if run is None:
-            run = etree.SubElement(node, f"{{{NS['w']}}}r")
-        text_node = etree.SubElement(run, f"{{{NS['w']}}}t")
-        text_nodes = [text_node]
+                             prefix: str | None = None, transform: str | None = None) -> None:
+    """Bind only a plain paragraph. Never fold a styled prefix into its value."""
+    if node.tag != f"{{{W}}}p" or node.xpath(
+        "./*[not(self::w:pPr or self::w:r or self::w:proofErr or self::w:commentRangeStart"
+        " or self::w:commentRangeEnd or self::w:bookmarkStart or self::w:bookmarkEnd)]"
+        " | ./w:r/*[not(self::w:rPr or self::w:t or self::w:commentReference)]"
+        " | .//w:pPrChange | .//w:rPrChange | .//w:ins | .//w:del"
+        " | .//w:rPr/*[self::w:vanish or self::w:webHidden or self::w:specVanish]"
+        "[not(@w:val='0' or @w:val='false' or @w:val='off')]", namespaces=NS,
+    ):
+        raise ValueError("metadata requires one directly owned visible text paragraph")
+    nodes = node.xpath("./w:r/w:t", namespaces=NS)
+    pieces = [t.text or "" for t in nodes]
+    current = "".join(pieces)
     if replace_mode == "after_prefix":
-        current = "".join(item.text or "" for item in text_nodes)
         if not prefix or not current.startswith(prefix):
             raise ValueError(f"metadata binding prefix mismatch: {prefix!r}")
-        value = prefix + value
-    elif replace_mode != "all_text":
+        start = len(prefix)
+    elif replace_mode == "all_text":
+        start = 0
+    else:
         raise ValueError(f"unsupported metadata replace mode: {replace_mode!r}")
-    text_nodes[0].text = value
-    if value.startswith(" ") or value.endswith(" ") or "  " in value:
-        text_nodes[0].set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-    for text_node in text_nodes[1:]:
-        text_node.text = ""
+    example = current[start:]
+    value = _transform_metadata_value(value, transform, example=example)
+    if not nodes:
+        # An otherwise empty cover cell may have only a paragraph style.
+        runs = node.xpath("./w:r[not(w:commentReference)]", namespaces=NS)
+        if len(runs) > 1:
+            raise ValueError("empty metadata target has ambiguous runs")
+        run = runs[0] if runs else etree.SubElement(node, f"{{{W}}}r")
+        nodes = [etree.SubElement(run, f"{{{W}}}t")]
+        pieces = [""]
+    before, after = _CHINESE_DATE.fullmatch(example), _CHINESE_DATE.fullmatch(value)
+    if before and after:
+        # Keep the fixed year digits and 年/月 on their own template runs
+        # even when the month expands from one character to two.
+        for group in (2, 1):
+            _replace_value_span(nodes, pieces, start+before.start(group),
+                                start+before.end(group), after[group])
+    else:
+        _replace_value_span(nodes, pieces, start, len(current), value)
+    if "".join(pieces) != current[:start] + value:
+        raise ValueError("metadata value span mismatch")
+    for item, text in zip(nodes, pieces):
+        if (item.text or "") != text:
+            item.text = text
+            if text.startswith(" ") or text.endswith(" ") or "  " in text:
+                item.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
 
 
 def _protected_sha(root: etree._Element, assertion: dict[str, Any]) -> str:
@@ -669,12 +784,11 @@ def execute_assembly_plan(plan_result: dict[str, Any], template: Path, source: P
                     "status": "preserved_template_placeholder",
                 })
                 continue
-            value = _transform_metadata_value(value, binding.get("value_transform"))
             target = _find_locator(root, binding["locator"])
             _replace_bound_node_text(
                 target, value,
                 replace_mode=binding.get("replace_mode", "all_text"),
-                prefix=binding.get("prefix"),
+                prefix=binding.get("prefix"), transform=binding.get("value_transform"),
             )
             metadata_bindings_applied.append({
                 "node_id": operation["node_id"], "field": binding["field"],

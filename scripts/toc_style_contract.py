@@ -194,6 +194,7 @@ def corroborate_written_toc_levels(doc, template_contract, written_properties,
     """Keep template level rules only when exact written levels fully corroborate them."""
     from source_table_contract import _bound_clause, _paragraphs
     from toc_materializer import toc_depth_from_instruction
+    from requirements_engine import toc_level_subject
     if template_contract.get('status') != 'ready' or source_binding.get('status') != 'verified':
         return None
     spacing = written_properties.get('paragraph', {}).get('line_spacing')
@@ -219,6 +220,8 @@ def corroborate_written_toc_levels(doc, template_contract, written_properties,
         text = str(clause.get('text') or '').strip()
         match = LEVEL.match(text)
         if match is None:
+            if toc_level_subject(text):
+                return None  # Do not ignore a competing unsupported level clause.
             continue
         level = str(int(match[1]) if match[1].isdigit() else NUMBERS[match[1]])
         span = clause.get('source_span') or {}
@@ -485,6 +488,343 @@ def apply_toc_style_rules(doc,contract,*,scope_resolver,set_font,set_paragraph):
     return report
 
 
+def _saved_text_guard(doc, styles):
+    """Bind the character styles of both ends of each saved TOC link.
+
+    Paragraph properties alone cannot establish that the linked text is
+    visible. Unsupported display modes and ambiguous references stay pending.
+    """
+    def one(layer, name):
+        found = layer.findall(W+name) if layer is not None else []
+        if len(found) > 1:
+            raise ValueError('duplicate saved text property')
+        return found[0] if found else None
+
+    def check_properties(props):
+        if one(props, 'rPrChange') is not None:
+            raise ValueError('tracked saved text formatting')
+        for name in ('vanish', 'specVanish', 'webHidden'):
+            flag = one(props, name)
+            if flag is not None and _on_off(flag.get(W+'val'), default=True, label=name):
+                raise ValueError('unresolved saved text visibility')
+
+    defaults = one(one(doc.styles.element, 'docDefaults'), 'rPrDefault')
+    check_properties(one(defaults, 'rPr'))
+    implicit = [sid for sid, s in styles.items() if s.type == WD_STYLE_TYPE.CHARACTER
+                and _on_off(s.element.get(W+'default'), default=False, label='default character style')]
+    checked = set()
+
+    def check_chain(identifier, kind):
+        if (identifier, kind) in checked:
+            return
+        if not identifier or identifier not in styles:
+            raise ValueError('missing saved text style')
+        for key in _chain(styles[identifier]):
+            style = styles[key]
+            if style.type != kind:
+                raise ValueError('mismatched saved text style')
+            parent = one(style.element, 'basedOn')
+            if parent is not None and not parent.get(W+'val'):
+                raise ValueError('broken saved text inheritance')
+            check_properties(one(style.element, 'rPr'))
+        checked.add((identifier, kind))
+
+    def guard(p):
+        check_chain(p.style.style_id, WD_STYLE_TYPE.PARAGRAPH)
+        for run in p._p.iter(W+'r'):
+            if not any(t.text for t in run.findall(W+'t')):
+                continue
+            direct = one(run, 'rPr')
+            check_properties(direct)
+            ref = one(direct, 'rStyle')
+            if ref is not None:
+                check_chain(ref.get(W+'val'), WD_STYLE_TYPE.CHARACTER)
+            elif len(implicit) == 1:
+                check_chain(implicit[0], WD_STYLE_TYPE.CHARACTER)
+            elif implicit:
+                raise ValueError('ambiguous default character style')
+    return guard
+
+
+def complete_toc_title_text(doc, paragraph, visible_text):
+    """Check the independently bound title, even if the TOC result is absent."""
+    import unicodedata
+
+    if (not any(unicodedata.category(c)[0] in 'LN' for c in visible_text)
+            or visible_text != ''.join(t.text or '' for t in paragraph._p.iter(W+'t'))):
+        return False
+    blocked = {W+k for k in ('ins', 'del', 'moveFrom', 'moveTo', 'fldChar', 'fldSimple',
+                              'instrText', 'pPrChange', 'rPrChange', 'txbxContent')}
+    if any(n.tag in blocked for n in paragraph._p.iter()):
+        return False
+    try:
+        styles = {s.style_id: s for s in doc.styles}
+        if len(styles) != len(doc.styles):
+            return False
+        _saved_text_guard(doc, styles)(paragraph)
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return False
+    return True
+
+
+def _saved_outline(p, styles, depth):
+    """Resolve a unique supported paragraph outline without defaulting broken refs."""
+    refs = p._p.findall(W+'pPr/'+W+'pStyle')
+    style = p.style
+    if (style is None or len(refs) > 1 or (refs and refs[0].get(W+'val') != style.style_id)):
+        raise ValueError('ambiguous saved heading style')
+    chain = [styles[sid] for sid in _chain(style)]
+    if any(s.type != WD_STYLE_TYPE.PARAGRAPH or len(s.element.findall(W+'basedOn')) > 1
+           for s in chain):
+        raise ValueError('ambiguous saved heading inheritance')
+    layers = [p._p] + [s.element for s in chain]
+    level = None
+    for layer in layers:
+        nodes = layer.findall(W+'pPr/'+W+'outlineLvl')
+        if len(layer.findall(W+'pPr')) > 1 or len(nodes) > 1:
+            raise ValueError('ambiguous saved outline')
+        if nodes:
+            raw = nodes[0].get(W+'val', '')
+            if not re.fullmatch(r'[0-9]', raw):
+                raise ValueError('unsupported saved outline')
+            if level is None:
+                level = int(raw)
+    if level is not None and level < depth:
+        opaque = {W+k for k in ('vanish', 'specVanish', 'webHidden', 'fldSimple', 'fldChar',
+                                 'ins', 'del', 'moveFrom', 'moveTo', 'pPrChange', 'rPrChange')}
+        if any(n.tag in opaque for layer in layers for n in layer.iter()):
+            raise ValueError('unresolved saved heading text')
+    return level
+
+
+def bound_saved_toc(doc):
+    """Resolve one complete nested TOC for saved-format observations only.
+
+    A field owner is not a visible row. Require an exact link/reference pair,
+    its external heading and its native level for every visible paragraph.
+    Unsupported caches stay unobserved. No dirty bit proves regeneration.
+    """
+    from native_toc_cache_diagnostic import saved_rows
+    from toc_refresh import collect_field_ranges
+
+    preflight = request_toc_refresh(doc, apply=False, request_document_update=False)
+    if (preflight['toc_count'] != 1 or preflight['findings']
+            or preflight.get('toc_cache_states') != ['entry_cache_present']):
+        return None
+    scope, incomplete = bound_complex_toc_scope(doc, {'TOC'})
+    roots, malformed = collect_field_ranges(doc)
+    tocs = [f for f in roots if f['opcode'] == 'TOC']
+    if incomplete or malformed or len(tocs) != 1:
+        return None
+    toc = tocs[0]
+    code = ''.join(toc['instruction']).strip()
+    if not re.fullmatch(r'TOC(?:\s+\\(?:o\s+"1-[1-9]"|[hzu]))+', code, re.I):
+        return None
+    depth = re.search(r'\\o\s+"1-([1-9])"', code, re.I)
+    switches = re.findall(r'\\([ohzu])', code.casefold())
+    if not depth or 'h' not in switches or len(switches) != len(set(switches)):
+        return None
+    paragraphs = doc.paragraphs
+    interval = [p for p in paragraphs if p._p in scope]
+    if (not interval or len(interval) != len(scope)
+            or any(a._p.getnext() is not b._p for a, b in zip(interval, interval[1:]))):
+        return None
+    owner = lambda node: next(node.iterancestors(W+'p'), None)
+    if (owner(toc['begin']) is not interval[0]._p or owner(toc['separator']) is not interval[0]._p
+            or owner(toc['end']) is not interval[-1]._p):
+        return None
+    try:
+        saved, _, _ = saved_rows(doc)
+        if not saved or len(saved) != len(toc['children']):
+            return None
+        # Allow a pure outer control at either edge, never a silent gap.
+        first = int(owner(toc['children'][0]['begin']) is not interval[0]._p)
+        entries = interval[first:first+len(saved)]
+        if len(entries) != len(saved) or len(interval) - first - len(saved) > 1:
+            return None
+        order = {node: i for i, node in enumerate(doc._element.body.iter())}
+        targets = {b.get(W+'name'): p for p in paragraphs for b in p._p.findall(W+'bookmarkStart')}
+        styles = {s.style_id: s for s in doc.styles}
+        if len(styles) != len(doc.styles):
+            return None
+        guard_text = _saved_text_guard(doc, styles)
+        # Every nonempty outline source in this supported global range must
+        # appear exactly once and in order. A blank section-ending heading
+        # has no visible TOC text and remains a separate STYLEREF blocker.
+        headings = []
+        ranks = {}
+        for p in paragraphs:
+            if p._p in scope or not any((t.text or '').strip() for t in p._p.iter(W+'t')):
+                continue
+            level = _saved_outline(p, styles, int(depth[1]))
+            if level is not None and level < int(depth[1]):
+                guard_text(p)
+                headings.append(p._p)
+                ranks[p._p] = level
+        if headings != [targets[row['anchor']]._p for row in saved]:
+            return None
+        from toc_refresh import flatten_fields
+        code_nodes = {node for f in flatten_fields([toc]) for node in f['instruction_nodes']}
+        controls = {toc['begin'], toc['separator'], toc['end']}
+        allowed = {W+tag for tag in ('t', 'tab', 'fldChar', 'instrText')}
+        for p in interval:
+            if (len(p._p.findall(W+'pPr')) > 1
+                    or any(n.tag not in (W+'pPr', W+'r') for n in p._p)):
+                return None
+            content = [c for r in p._p.findall(W+'r') for c in r if c.tag != W+'rPr']
+            if any(c.tag not in allowed or len(c) or (c.tag == W+'instrText' and c not in code_nodes)
+                   for c in content):
+                return None
+            if p not in entries and any(c not in controls and c not in toc['instruction_nodes'] for c in content):
+                return None
+        result = []
+        for p, link, row in zip(entries, toc['children'], saved):
+            if (owner(link['begin']) is not p._p or not row['title_matches_target']
+                    or row['anchor'] not in targets):
+                return None
+            nodes = [c for r in p._p.findall(W+'r') for c in r if c.tag in (W+'t', W+'tab')]
+            ref = link['children'][0]
+            tabs = [n for n in nodes if n.tag == W+'tab']
+            if len(tabs) != 1 or not order[link['separator']] < order[tabs[0]] < order[ref['begin']]:
+                return None
+            if not all(order[link['separator']] < order[n] < order[tabs[0]]
+                       or order[ref['separator']] < order[n] < order[ref['end']]
+                       for n in nodes if n.tag == W+'t'):
+                return None
+            refs = p._p.findall(W+'pPr/'+W+'pStyle')
+            style = styles.get(refs[0].get(W+'val')) if len(refs) == 1 else None
+            if style is None:
+                return None
+            _chain(style)
+            guard_text(p)
+            identity = toc_style_identity(style)
+            level = ranks[targets[row['anchor']]._p]
+            if not identity['builtin'] or level is None or level + 1 != identity['level']:
+                return None
+            result.append({'level': identity['level'], 'anchor': row['anchor'],
+                           'text': ''.join(n.text or '' for n in nodes if n.tag == W+'t')})
+        if {r['level'] for r in result} != set(range(1, int(depth[1])+1)):
+            return None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return {'interval': interval, 'entries': entries, 'results': result, 'controls': controls}
+
+
+def saved_toc_binding(doc, paragraphs, application=None):
+    """An apparent cache match cannot discharge an unresolved level contract."""
+    toc = bound_saved_toc(doc)
+    sources = {p._p for p in paragraphs}
+    reason = None
+    if (not toc or toc['interval'][0]._p not in sources
+            or not sources.issubset({p._p for p in toc['interval']})):
+        reason = 'saved_range_or_source_unresolved'
+    elif application is not None:
+        status = application.get('status')
+        contract = application.get('source_contract', {})
+        other = application.get('template_level_contract', {})
+        if other.get('status', 'not_required') not in ('not_required', 'ready'):
+            reason = 'template_level_contract_unresolved'
+        elif status == 'style_definitions_applied' and contract.get('status') == 'ready':
+            changes = application.get('changes', [])
+            levels = {str(c['level']): c['style_id'] for c in changes}
+            if (not levels or len(levels) != len(changes)
+                    or set(levels) != set(contract.get('rules', {}))
+                    or any(levels.get(str(row['level'])) != p.style.style_id
+                           for row, p in zip(toc['results'], toc['entries']))):
+                reason = 'level_application_mismatch'
+        elif status != 'not_required' or contract.get('status') != 'not_required':
+            reason = 'level_application_unresolved'
+    if application is not None:
+        application['saved_result_binding'] = {
+            'status': 'hold' if reason else 'bound', 'reason': reason,
+            'entry_count': 0 if reason else len(toc['entries']), 'native_verified': False,
+        }
+    return None if reason else toc
+
+
+def saved_result_declarations(doc, report):
+    """Inventory direct cache declarations separately from style definition checks.
+
+    Inspect text-bearing runs in the exact result scope. No inference about
+    inherited character styles, visibility, rebuilt rows or installed faces.
+    """
+    from font_declarations import cjk_character, declared_slot, font_comparison_key
+    result = {"status": "not_evaluated", "levels": [], "unmapped_paragraphs": 0,
+              "native_rebuild_verified": False, "writes_cache": False}
+    if report["status"] != "style_definitions_applied":
+        return result
+    scope, incomplete = bound_complex_toc_scope(doc, {"TOC"})
+    if incomplete or not scope:
+        result["status"] = "scope_unresolved"
+        return result
+    by_id = {}
+    for change in report["changes"]:
+        item = {"level": change["level"], "paragraphs": 0, "text_runs": 0,
+                "direct_size_conflicts": 0, "direct_face_slot_conflicts": 0,
+                "direct_spacing_conflicts": 0, "unresolved_declarations": 0}
+        result["levels"].append(item)
+        by_id[change["style_id"]] = (change["properties"], item)
+
+    for p in scope:
+        runs = [(r, "".join(t.text or "" for t in r.findall(W+"t"))) for r in p.iter(W+"r")]
+        runs = [(r, text) for r, text in runs if text.strip()]
+        if not runs:
+            continue
+        names = p.findall(W+"pPr/"+W+"pStyle")
+        key = names[0].get(W+"val") if len(names) == 1 else None
+        if key not in by_id:
+            result["unmapped_paragraphs"] += 1
+            continue
+        props, row = by_id[key]
+        row["paragraphs"] += 1
+        expected = props.get("font", {})
+        spacing = props.get("paragraph", {}).get("line_spacing", {})
+        if spacing.get("type") == "multiple":
+            nodes = p.findall(W+"pPr/"+W+"spacing")
+            if len(nodes) > 1:
+                row["unresolved_declarations"] += 1
+            elif nodes:
+                line = nodes[0].get(W+"line")
+                rule = nodes[0].get(W+"lineRule")
+                if rule in {"exact", "atLeast"}:
+                    row["direct_spacing_conflicts"] += 1
+                elif rule not in {None, "auto"} or (line is not None and not re.fullmatch(r"[0-9]{1,9}", line)):
+                    row["unresolved_declarations"] += 1
+                elif line is not None and int(line) != round(float(spacing["value"])*240):
+                    row["direct_spacing_conflicts"] += 1
+        for r, text in runs:
+            row["text_runs"] += 1
+            sizes = r.findall(W+"rPr/"+W+"sz")
+            fonts = r.findall(W+"rPr/"+W+"rFonts")
+            if len(r.findall(W+"rPr")) > 1 or len(sizes) > 1 or len(fonts) > 1:
+                row["unresolved_declarations"] += 1
+                continue
+            if sizes and expected.get("size_pt") is not None:
+                value = sizes[0].get(W+"val", "")
+                if not re.fullmatch(r"[0-9]{1,9}", value):
+                    row["unresolved_declarations"] += 1
+                elif int(value) != round(float(expected["size_pt"])*2):
+                    row["direct_size_conflicts"] += 1
+            if fonts:
+                for slot, face, relevant in (
+                    ("eastAsia", expected.get("cjk"), any(map(cjk_character, text))),
+                    ("ascii", expected.get("latin"), any(c.isascii() and c.isalnum() for c in text)),
+                ):
+                    if relevant and face:
+                        present, direct = declared_slot(fonts[0], slot)
+                        if present and not direct:
+                            row["unresolved_declarations"] += 1
+                        elif direct and font_comparison_key(direct) != font_comparison_key(face):
+                            row["direct_face_slot_conflicts"] += 1
+    review = result["unmapped_paragraphs"] or any(
+        not level["text_runs"] or any(level[k] for k in (
+            "direct_size_conflicts", "direct_face_slot_conflicts",
+            "direct_spacing_conflicts", "unresolved_declarations"))
+        for level in result["levels"])
+    result["status"] = "review" if review else "declarations_observed"
+    return result
+
+
 def audit_toc_style_rules(doc,report):
     def verify(item):
         nodes=[s.element for s in doc.styles if s.style_id==item['style_id']]
@@ -509,7 +849,24 @@ def audit_toc_style_rules(doc,report):
     dependencies=[verify(item)for item in report.get('preserved_dependencies',[])]
     return {'status':report['status'],'definitions':records,'preserved_dependencies':dependencies,
             'valid':all(r['serialized_definition_matches']for r in records+dependencies),
+            'saved_result_declarations':saved_result_declarations(doc,report),
             'native_rebuild_verified':False,'findings':report['findings']}
+
+
+def _paragraph_tab_stop(p, node):
+    """Recognise tab stop definitions only in a single direct paragraph property."""
+    if node.tag != W+'tab' or len(node) or node.text:
+        return False
+    ppr = p.findall(W+'pPr')
+    tabs = ppr[0].findall(W+'tabs') if len(ppr) == 1 else []
+    return (len(tabs) == 1 and node.getparent() is tabs[0]
+            and node.get(W+'val') in {
+                'left', 'right', 'center', 'decimal', 'bar', 'clear', 'num', 'start', 'end',
+            }
+            and node.get(W+'leader', 'none') in {
+                'none', 'dot', 'hyphen', 'underscore', 'heavy', 'middleDot',
+            }
+            and bool(re.fullmatch(r'[+-]?[0-9]+', node.get(W+'pos', ''))))
 
 
 def bound_complex_toc_scope(doc, opcodes):
@@ -543,6 +900,10 @@ def bound_complex_toc_scope(doc, opcodes):
     for p in scope:
         for node in p.iter():
             if node.tag in visible_tags:
+                if node.tag == W+'tab' and node.getparent().tag != W+'r':
+                    if not _paragraph_tab_stop(p, node):
+                        malformed.append('invalid_toc_paragraph_tab_stop')
+                    continue
                 if node.tag == W+'t' and not (node.text or '').strip():
                     continue
                 if not any(start <= order.get(node, -1) <= end for start, end in intervals):

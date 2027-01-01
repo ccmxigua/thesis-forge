@@ -109,3 +109,30 @@ class PaperSpacingEquivalenceTests(TestCase):
                     self.assertEqual(result["status"], "blocked")
                     self.assertIn(reason, result["reason"])
                     self.assertEqual(spec, before)
+
+
+    def test_each_named_preset_requires_the_bound_multiple_and_an_exact_unit(self):
+        for kind, number in (('single', 1), ('one_point_five', 1.5), ('double', 2)):
+            text = self.text.replace('1.5', str(number))
+            for label, measured, unit, allowed in (
+                (kind, number, 'multiple', True), (kind, number + .01, 'multiple', False),
+                ('multiple', number, 'pt', False), ('multiple', True, 'multiple', False),
+                (kind, True, 'multiple', False), ('exact', 18, 'pt', False),
+            ):
+                with self.subTest(kind=kind, value=measured, unit=unit, label=label), TemporaryDirectory() as tmp:
+                    path = Path(tmp) / 'requirements.docx'
+                    d = Document()
+                    d.add_paragraph(text)
+                    d.save(path)
+                    spec = self._spec({'type': label, 'value': measured, 'unit': unit})
+                    before = deepcopy(spec)
+                    result = compile_source_paper_spacing(
+                        path, [clause('C1', text, 'E1', 0, text)], spec, source_binding={'status': 'verified'})
+                    if allowed:
+                        self.assertEqual(result['status'], 'compiled_pending_execution', result)
+                        self.assertFalse(result['native_verified'])
+                        self.assertEqual(spec['roles']['toc_title']['paragraph']['line_spacing'],
+                                         {'type': 'multiple', 'value': number, 'unit': 'multiple'})
+                    else:
+                        self.assertEqual(result['status'], 'blocked', result)
+                        self.assertEqual(spec, before)

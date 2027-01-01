@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import re
+import unicodedata
 
 from native_toc_folio_gate import footer_identity
 from toc_refresh import collect_field_ranges, flatten_fields
@@ -137,6 +138,17 @@ def check_style_defaults(root, styles):
 
 # The controls below are opt-in. A positive result permits literal comparisons,
 # never an inference about native layout, visibility in an editor, or release.
+def has_literal_base(value: str | None) -> bool:
+    """Require lexical content without making a native glyph visibility claim.
+
+    Formatting controls, whitespace and combining marks need a base. Hangul
+    fillers and a blank braille pattern also have letter or symbol categories.
+    Keep the original string intact for hashing, ranges and inverse checks.
+    """
+    return any(c not in "\u115f\u1160\u3164\uffa0\u2800"
+               and unicodedata.category(c)[0] in "LNPS" for c in value or "")
+
+
 def check_literal_xml(root):
     """Use actual XML character data, not python-docx's CT_R/CT_P.text."""
     from lxml import etree
@@ -153,7 +165,8 @@ def check_literal_properties(root):
     content = {Q(k) for k in (
         "t", "r", "p", "instrText", "fldChar", "fldSimple", "hyperlink", "br",
         "pict", "sym", "drawing", "object", "sectPr", "numPr", "sdt",
-        "txbxContent", "bookmarkStart", "bookmarkEnd", "delInstrText", "fldData")}
+        "txbxContent", "bookmarkStart", "bookmarkEnd", "delInstrText", "fldData",
+        "lastRenderedPageBreak")}
     need(not has_binding(root) and not any(n.tag in content or n.tag in BLOCKED
          or not isinstance(n.tag, str) for n in root.iter()), "literal_properties_unresolved")
 

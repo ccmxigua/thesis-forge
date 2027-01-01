@@ -49,3 +49,31 @@ class WrittenNativeTocLevels(TestCase):
             mismatch=copy.deepcopy(tmp_contract)
             mismatch['rules']['3']['paragraph']['line_spacing']['value']=2.0
             self.assertIsNone(corroborate_written_toc_levels(d,mismatch,written,checks,r,src))
+
+    def test_partial_parser_cannot_discard_a_second_level_declaration(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ordinary = '1级目录项：中文字体为宋体，四号，左缩进0字符，1.5倍行距'
+            t = base / 'template.docx'
+            template = Document()
+            title = template.add_paragraph('目录')
+            template.add_comment(title.runs, text=ordinary, author='Control')
+            template.save(t)
+            contract = bound_toc_style_rules(t)
+            self.assertEqual('ready', contract['status'])
+            doc = Document()
+            field(doc.add_paragraph(), ' TOC \\o "1-1" \\h ', '')
+            written = {'paragraph': {'line_spacing': {'type': 'multiple', 'value': 1.5, 'unit': 'multiple'}}}
+            for extra in ('正文使用小四号宋体', '第一级目录项：行距固定值18磅',
+                          '目录第一级标题：使用黑体', 'TOC level 1: Arial, 12pt'):
+                with self.subTest(extra=extra):
+                    r = base / 'guide.docx'
+                    guide = Document()
+                    rows = [ordinary, extra]
+                    for text in rows:
+                        guide.add_paragraph(text)
+                    guide.save(r)
+                    source = {'status': 'verified', 'source_docx_sha256': sha256_file(r)}
+                    checks = [clause(f'C{i}', text, f'E{i}', i-1, text) for i, text in enumerate(rows, 1)]
+                    actual = corroborate_written_toc_levels(doc, contract, written, checks, r, source)
+                    self.assertEqual(extra.startswith('正文'), actual is not None)

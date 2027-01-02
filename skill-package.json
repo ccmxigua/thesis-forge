@@ -1,7 +1,7 @@
 {
   "schema_version": "thesis-skill-package/v1",
   "name": "thesis-latex2docx",
-  "version": "1.0.4-rc.37-candidate-r52-fixed-region-gap",
+  "version": "1.0.4-rc.38-candidate-r53-v2-native-pageref-workflow",
   "include": [
     "SKILL.md",
     "agents/openai.yaml",
@@ -423,6 +423,8 @@
     "scripts/saved_docx_guard.py",
     "tests/test_bookmark_ref_header_candidate.py",
     "scripts/native_toc_cache_diagnostic.py",
+    "scripts/native_body_pageref_diagnostic.py",
+    "tests/test_native_body_pageref_diagnostic.py",
     "scripts/toc_refresh_signals.py",
     "tests/test_native_toc_cache_diagnostic.py",
     "tests/test_standalone_markup_readback.py",
@@ -504,6 +506,7 @@
     "bookmark_ref_header_cache": "scripts/bookmark_ref_header_cache.py",
     "chapter_styleref_candidate": "scripts/chapter_styleref_candidate.py",
     "native_toc_cache_diagnostic": "scripts/native_toc_cache_diagnostic.py",
+    "native_body_pageref_diagnostic": "scripts/native_body_pageref_diagnostic.py",
     "folio_link_control": "scripts/folio_link_control.py",
     "toc_local_link_candidate": "scripts/toc_local_link_candidate.py",
     "section_story_diagnostic": "scripts/section_story_diagnostic.py",

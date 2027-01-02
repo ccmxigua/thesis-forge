@@ -353,6 +353,12 @@ bound visible cached text bytes can be corrected into a new private file.
 Never equate a correct saved or exported cache with live field evaluation.
 All native acceptance and school gates remain unchanged.
 
+For a standalone body PAGEREF whose saved result differs from the same
+revision's exported PDF, use the [read-only saved-versus-rendered diagnostic](docs/word-web-post-native-cache-candidates.md#r-standalone-pageref-saved-cache-versus-pdf-extraction).
+Keep byte-bound revision declarations, result glyph links, destination
+heading bounds and visible footer evidence separate. A different extracted
+result is not permission to rewrite a cache or relax footer/protection guards.
+
 For a WPS native whole-table refresh rejected solely on duplicate TOC style
 identity, the [read-only terminating-control alias diagnostic](docs/toc-end-control-alias-diagnostic.md)
 can test one narrow non-visible outer-end style hypothesis. It cannot

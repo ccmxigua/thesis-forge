@@ -1172,3 +1172,105 @@ detects non-cache mutations even inside an edited row. The structural split
 mode keeps its original whole-row inverse check. A successful candidate
 remains non-native, requires a fresh paired native review and can be
 overwritten by a later whole-table refresh.
+
+## R. Standalone PAGEREF saved cache versus PDF extraction
+
+When a standalone page-reference result in a saved DOCX disagrees with
+the corresponding export, do not treat it as a missing bookmark, a stale
+literal REF title, or a failed automatic TOC rebuild. Record the independent
+native export before/after saved hashes and exported PDF hash first.
+
+```sh
+python3 -B scripts/native_body_pageref_diagnostic.py saved.docx native.pdf \
+  --docx-sha256 "$SAVED_SHA256" --pdf-sha256 "$PDF_SHA256" \
+  --export-before-sha256 "$BEFORE_EXPORT_SHA256" \
+  --export-after-sha256 "$AFTER_EXPORT_SHA256"
+```
+
+This new read-only investigation accepts the narrow standalone complex
+main-body PAGEREF with explicit local hyperlink switch, a unique fully
+bound literal heading range, a unique complete one-line source context and
+uniquely rendered title. Source and target need compatible section geometry;
+the matching searches the whole sheet, so a duplicate outside the expected
+body margin also holds. Normalization ignores only Unicode canonical
+equivalence and whitespace for text matching, preserving exact original
+DOCX and PDF hashes. Split PDF spans/words may be grouped by the existing
+line-band diagnostic. Ambiguous, malformed, hidden or unsafe source
+representations are not repaired.
+
+The report's `cache_comparison` describes extracted text only.
+`visibility_comparison` separately reports mechanical ink observations;
+`link_status=same_target_page` requires every result character center to
+be covered by a local GoTo to the uniquely bound heading's physical page,
+but does not prove a click or that the destination point falls inside the
+heading rectangle. The exact destination points and
+`all_gotos_inside_heading_rect` are separate. The strict existing footer
+contract must succeed before a visible printed folio is asserted. In
+particular, when a template declares a footer distance overlapping its
+body margin, preserve that diagnostic HOLD; do not manufacture a footer
+from the viewer's page index or a nearby number. A declared inactive
+document-protection marker is reported as such, not treated as permission
+to remove protection or rewrite a cache.
+
+The export hashes are caller-provided claims checked against exactly
+supplied bytes, not proof of export provenance. The report never
+authenticates a native observer, changes either file, authorizes a cache
+candidate, or grants native-live, interactive, school-specific or
+submission acceptance. A true stale cache still requires a separate
+actual editor field-update/save/reopen investigation. A fresh native export
+must bind to the exact revision subsequently tested; the earlier PDF cannot
+prove a changed DOCX. Keep the existing strict TOC, standalone bookmark,
+post-REF, package protection and dual-native release gates unchanged.
+
+
+### Native editor update and digit hit-area isolation
+
+Use a separately saved, byte-bound anonymous control; never run this test on
+an unrelated open manuscript. If a completed export dialog obstructs the
+editor, close that exact dialog normally. Switch only the authorized test
+document into its own workspace/window when the host supports it. This
+helps distinguish a window-control problem from a field implementation
+problem. Do not close the application or other unsaved documents.
+
+For a stale standalone PAGEREF on an editor that supports these commands:
+
+1. Locate the unique source line and place the caret inside the actual
+   result, rather than selecting the adjacent title or entire paragraph.
+   If the native update shortcut appears to do nothing, use the editor's
+   **toggle field code** command on that selected field (on the verified
+   macOS WPS route, Shift+F9). Check the displayed PAGEREF instruction and
+   exact bookmark operand; stop if the field or target is not the one
+   intended. Do not type over the code or result.
+2. With the confirmed field selected and code displayed, invoke the actual
+   native **update field** command (F9 on that tested desktop route).
+   Read the resulting number and the editor's modification state. This
+   is a tested recovery sequence, not a claim that all versions of Word,
+   WPS or web editors expose identical shortcuts.
+3. Save only the isolated control, close and reopen the exact path, read
+   the field result and actual local target/printed footer with the native
+   editor. Record before/after/reopened byte hashes, local field instruction,
+   target bookmark name and matched destination. Do not manufacture a
+   replacement cached numeral when a native update is available.
+4. Compare the whole stored document again, not merely the tested field.
+   A native save may rewrite dynamic STYLEREF header caches according to
+   the editor's current chapter and move/renumber navigation bookmarks.
+   Retain the full cache inventory, named target identity and active
+   protection metadata. Verify chapter headers individually after reopen
+   and in the authorized new-revision output. A successful single-field
+   native update is not an automatic full native acceptance or a reason
+   to reuse the earlier PDF for different bytes.
+
+For a multi-character TOC page label, compare the title, each individual
+glyph's **center**, and separately labeled interior/edge probes in the
+same verified zoomed editor view. Restore the same physical origin/caret
+between attempts and record actual visible heading and printed footer.
+A correct jump from the left interior of the rightmost digit while its
+center selects the field rather than navigating is evidence of a partial
+editor hit area, not a completely missing hyperlink. Right-click may
+show an update-field/toggle-code menu even while a neighboring point
+follows the link. Preserve these observations; do not declare the whole
+digit clickable, add hidden characters, touch school geometry or rebuild
+the TOC solely to make an ambiguous center hit go away. Isolate the native
+field/link representation in a separate synthetic experiment before
+proposing a structural candidate. Existing PDF annotation coverage
+and actual PDF reader tests remain distinct from editor hit testing.
